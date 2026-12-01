@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import makeWASocket, {
   Browsers,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   type WASocket,
@@ -14,13 +15,39 @@ import { startRuntimeDiagnostics } from '../services/runtime-diagnostics.js'
 import { registerSecurityPocSocket } from '../services/security-poc-scope.js'
 import { silentWaLogger } from '../utils/logger.js'
 
+type WaVersion = [number, number, number]
+
+/**
+ * WhatsApp rechaza las versiones viejas de WhatsApp Web cerrando la
+ * conexión con 405 en cada intento — también con sesiones nuevas y en
+ * procesos nuevos — así que el socket debe presentar la versión viva de
+ * web.whatsapp.com. La versión del repo de Baileys va por detrás de la
+ * viva (y la empaquetada, más aún), y estas funciones nunca lanzan
+ * excepciones: si la consulta falla devuelven la versión obsoleta con
+ * isLatest: false. Por eso se comprueba isLatest y nunca se usa una
+ * versión en silencio: se prefiere la viva, se acepta la del repo solo
+ * si está actualizada, y si ninguna lo está se avisa en el log y se deja
+ * que Baileys use su valor por defecto en vez de insistir con una
+ * versión que WhatsApp va a rechazar.
+ */
+async function resolveWaVersion(): Promise<WaVersion | undefined> {
+  const live = await fetchLatestWaWebVersion().catch(() => null)
+  if (live?.isLatest) return live.version
+  const repo = await fetchLatestBaileysVersion().catch(() => null)
+  if (repo?.isLatest) return repo.version
+  console.warn(
+    `[session] no hay versión actual de WhatsApp Web (viva isLatest=${live?.isLatest}, repo isLatest=${repo?.isLatest}); se usa la versión por defecto de Baileys y WhatsApp puede rechazarla con 405`,
+  )
+  return undefined
+}
+
 export async function createSocket(sessionDir = config.sessionDir): Promise<{ socket: WASocket; saveCreds: () => Promise<void> }> {
   await mkdir(sessionDir, { recursive: true })
   startRuntimeDiagnostics()
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir)
-  const { version } = await fetchLatestBaileysVersion()
+  const version = await resolveWaVersion()
   const socket = makeWASocket({
-    version,
+    ...(version ? { version } : {}),
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, silentWaLogger) },
     logger: silentWaLogger,
     browser: Browsers.ubuntu('Chrome'),
