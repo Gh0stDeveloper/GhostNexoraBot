@@ -70,6 +70,15 @@ const youtubeSafeClientErrors = [
   /^La URL no pertenece a youtube\b/i,
   /^No (?:encontré|se encontraron)\b/i,
   /^El archivo supera el límite configurado\b/i,
+  // Diagnóstico de causa de las descargas locales (shared.ts): estos
+  // mensajes ya dicen la causa en claro (faltan cookies, bloqueo de la
+  // plataforma, herramienta ausente, sin archivos) y deben llegar al
+  // usuario en vez del genérico "Error interno en el servidor".
+  /^Faltan las cookies de\b/i,
+  /^La descarga fue bloqueada por\b/i,
+  /^Falta la herramienta\b/i,
+  /^La descarga no produjo archivos\b/i,
+  /^No se pudo descargar:/i,
 ]
 
 function publicCommandError(commandName: string, error: unknown, locale: LocaleCode) {

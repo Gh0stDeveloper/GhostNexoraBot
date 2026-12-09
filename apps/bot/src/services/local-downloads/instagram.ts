@@ -3,8 +3,17 @@
  *
  * Script behaviour preserved:
  * - Type by URL: `/reel/` | `/tv/` | `/reels/` = video -> yt-dlp
- *   `--format bestvideo+bestaudio/best --merge-output-format mp4`;
- *   `/stories/` = story, `/p/` = post -> gallery-dl
+ *   `--format best/bv*+ba/b --merge-output-format mp4 --remux-video mp4`
+ *   (CORRECTION 2026-12-09, verified against a real reel: the script's
+ *   `bestvideo+bestaudio/best` picks Instagram's DASH renditions, whose
+ *   video is VP9-only — the `-F` list has no avc1 video format at all.
+ *   Merged into MP4 that file is VP9-in-MP4, which WhatsApp cannot play:
+ *   the video arrives "corrupt" and unplayable. The progressive
+ *   renditions (`best`, IDs 1/2/3) are H.264 + AAC MP4 and play fine, so
+ *   video downloads prefer `best` (720p H.264) with the DASH merge only
+ *   as fallback. `--recode-video mp4` does NOT fix this: yt-dlp skips the
+ *   recode because VP9-in-MP4 already "is" MP4.)
+ * - `/stories/` = story, `/p/` = post -> gallery-dl
  *   `--filename "{post_id}_{num:02d}.{extension}"`, and on gallery-dl
  *   failure retry with yt-dlp; unknown type -> yt-dlp.
  * - Output name from the post shortcode in the URL
@@ -30,6 +39,7 @@
 import path from 'node:path'
 import { cookieArgsFor } from './cookies.js'
 import {
+  classifyDownloadError,
   compactError,
   ensureTempDir,
   extractFirstUrl,
@@ -79,8 +89,9 @@ async function downloadWithYtDlp(
   await runTrackedTool('yt-dlp', 'yt-dlp instagram', [
     '--js-runtimes', 'node',
     ...cookieArgs,
-    '--format', 'bestvideo+bestaudio/best',
+    '--format', 'best/bv*+ba/b',
     '--merge-output-format', 'mp4',
+    '--remux-video', 'mp4',
     '--output', path.join(tempDir, `${baseName}_%(id)s.%(ext)s`),
     '--no-warnings',
     '--quiet',
@@ -125,22 +136,26 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
   const baseName = shortcodeFromInstagramUrl(url)
   await ensureTempDir(tempDir)
   const cookieArgs = await cookieArgsFor('instagram')
+  const cookiesUsed = cookieArgs.length > 0
+  try {
+    let fallbackUsed = false
+    if (type === 'video' || type === 'unknown') {
+      await downloadWithYtDlp(url, baseName, tempDir, cookieArgs)
+    } else {
+      fallbackUsed = (await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)).fallbackUsed
+    }
 
-  let fallbackUsed = false
-  if (type === 'video' || type === 'unknown') {
-    await downloadWithYtDlp(url, baseName, tempDir, cookieArgs)
-  } else {
-    fallbackUsed = (await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)).fallbackUsed
-  }
-
-  const files = await listProducedFiles(tempDir, url)
-  if (!files.length) throw new Error('Instagram no produjo archivos para este enlace.')
-  return {
-    files,
-    sourceUrl: url,
-    provider: fallbackUsed ? 'gallery-dl→yt-dlp' : type === 'video' || type === 'unknown' ? 'yt-dlp' : 'gallery-dl',
-    cookiesUsed: cookieArgs.length > 0,
-    type,
-    fallbackUsed,
+    const files = await listProducedFiles(tempDir, url)
+    if (!files.length) throw new Error('Instagram no produjo archivos para este enlace.')
+    return {
+      files,
+      sourceUrl: url,
+      provider: fallbackUsed ? 'gallery-dl→yt-dlp' : type === 'video' || type === 'unknown' ? 'yt-dlp' : 'gallery-dl',
+      cookiesUsed,
+      type,
+      fallbackUsed,
+    }
+  } catch (error) {
+    throw classifyDownloadError(error, 'instagram', cookiesUsed)
   }
 }

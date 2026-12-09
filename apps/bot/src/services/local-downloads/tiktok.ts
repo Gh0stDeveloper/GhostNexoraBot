@@ -30,6 +30,7 @@
 import path from 'node:path'
 import { cookieArgsFor } from './cookies.js'
 import {
+  classifyDownloadError,
   compactError,
   ensureTempDir,
   extractFirstUrl,
@@ -152,6 +153,11 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<T
   const username = usernameFromTikTokUrl(url)
   await ensureTempDir(tempDir)
   const cookieArgs = await cookieArgsFor('tiktok')
-  if (isTikTokPhotoUrl(url)) return downloadPhoto(url, username, tempDir, cookieArgs)
-  return downloadVideo(url, username, tempDir, cookieArgs)
+  const cookiesUsed = cookieArgs.length > 0
+  try {
+    if (isTikTokPhotoUrl(url)) return downloadPhoto(url, username, tempDir, cookieArgs)
+    return downloadVideo(url, username, tempDir, cookieArgs)
+  } catch (error) {
+    throw classifyDownloadError(error, 'tiktok', cookiesUsed)
+  }
 }

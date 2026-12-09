@@ -25,6 +25,7 @@ import path from 'node:path'
 import { execa } from 'execa'
 import { config } from '../../config.js'
 import { createOpsJob } from '../ops-jobs.js'
+import type { CookieNetwork } from './cookies.js'
 
 export type LocalMediaKind = 'image' | 'video' | 'audio' | 'unknown'
 
@@ -44,6 +45,63 @@ export interface LocalDownloadResult {
 }
 
 export type TrackedTool = 'yt-dlp' | 'gallery-dl'
+
+/**
+ * Error de una herramienta externa (yt-dlp / gallery-dl) con el stderr
+ * real adjunto. execa no incluye el stderr en `error.message` (solo la
+ * línea de invocación), así que sin esto el motivo del fallo se perdía:
+ * el log y el usuario solo veían "Command failed with exit code N".
+ * `message` lleva un resumen del stderr (últimas líneas de error) y el
+ * código de salida; el stderr completo queda en `stderr` para el
+ * clasificador de causas ({@link classifyDownloadError}).
+ */
+export class TrackedToolError extends Error {
+  readonly tool: TrackedTool
+  readonly label: string
+  readonly stderr: string
+  readonly stdout: string
+  readonly exitCode: number | undefined
+  readonly toolCode: string | undefined
+
+  constructor(
+    tool: TrackedTool,
+    label: string,
+    message: string,
+    detail: { stderr: string; stdout: string; exitCode: number | undefined; code: string | undefined },
+  ) {
+    super(message)
+    this.name = 'TrackedToolError'
+    this.tool = tool
+    this.label = label
+    this.stderr = detail.stderr
+    this.stdout = detail.stdout
+    this.exitCode = detail.exitCode
+    this.toolCode = detail.code
+  }
+}
+
+function execaDetail(error: unknown): { stderr: string; stdout: string; exitCode: number | undefined; code: string | undefined } {
+  const record = (error ?? {}) as Record<string, unknown>
+  const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+  return {
+    stderr: text(record.stderr),
+    stdout: text(record.stdout),
+    exitCode: typeof record.exitCode === 'number' ? record.exitCode : undefined,
+    code: typeof record.code === 'string' ? record.code : undefined,
+  }
+}
+
+/**
+ * Resumen del stderr: las líneas de error (las herramientas imprimen el
+ * error al final) o, si no hay ninguna, las últimas líneas no vacías.
+ * Sin esto el mensaje sería ruido de setup ("Setting up session"...).
+ */
+function stderrSummary(stderr: string, max = 500): string {
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const errorIndex = lines.map((line) => /error/i.test(line)).lastIndexOf(true)
+  const relevant = errorIndex >= 0 ? lines.slice(errorIndex) : lines.slice(-3)
+  return relevant.join(' ').replace(/\s+/g, ' ').slice(0, max)
+}
 
 export async function runTrackedTool(
   tool: TrackedTool,
@@ -76,7 +134,15 @@ export async function runTrackedTool(
   } catch (error) {
     if (cancelled) job.cancelled()
     else job.fail(error)
-    throw error
+    const detail = execaDetail(error)
+    const stderrText = detail.stderr.trim()
+    const summary = stderrText
+      ? stderrSummary(detail.stderr)
+      : compactError(error instanceof Error ? error.message : String(error), 300)
+    const message = detail.exitCode !== undefined
+      ? `Command failed with exit code ${detail.exitCode}: ${tool} — ${summary}`
+      : summary
+    throw new TrackedToolError(tool, label, message, detail)
   }
 }
 
@@ -143,4 +209,177 @@ export async function listProducedFiles(tempDir: string, sourceUrl: string): Pro
 
 export async function ensureTempDir(tempDir: string): Promise<void> {
   await mkdir(tempDir, { recursive: true })
+}
+
+// ---------------------------------------------------------------------------
+// Diagnóstico de causa de error (descargas locales)
+// ---------------------------------------------------------------------------
+//
+// Antes de esto, un fallo de descarga llegaba al usuario como un mensaje
+// genérico ("No se pudo descargar ese video en este momento" / "Error
+// interno en el servidor...") y al log solo como "Command failed with exit
+// code N": ni Pedro ni el usuario sabían si faltaban cookies, si la
+// plataforma bloqueaba la IP del VPS o si faltaba la herramienta.
+// `classifyDownloadError` traduce el error real de yt-dlp / gallery-dl a
+// una causa en lenguaje llano (español) + su solución, y la conserva junto
+// al detalle técnico. Los patrones de abajo son literales que emiten de
+// verdad estas herramientas (verificados en el código de yt-dlp y en
+// ejecuciones reales): no se inventó ninguno.
+//
+// - "Sign in to confirm you're not a bot" es el texto que devuelve
+//   YouTube cuando bloquea una IP (playabilityStatus ERROR) y que yt-dlp
+//   propaga tal cual; `raise_login_required` añade el sufijo
+//   "Use --cookies-from-browser or --cookies for the authentication".
+// - Instagram sin cookies: gallery-dl falla con
+//   "HttpError: '401 Unauthorized'" y yt-dlp con "Login required" /
+//   "This content is unreachable" / "You need to log in to access this
+//   content". Sin cookies, gallery-dl sale con código 4 (sin resultados)
+//   y yt-dlp con código 1: ese patrón combinado también se mapea.
+// - Facebook sin login: "You must log in to continue".
+
+export const DOWNLOAD_NETWORK_LABELS: Record<CookieNetwork, string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+  x: 'X',
+  facebook: 'Facebook',
+}
+
+export type DownloadFailureKind = 'missing-cookies' | 'blocked' | 'tool-missing' | 'no-files' | 'unknown'
+
+/**
+ * Error de descarga con causa clasificada. `message` es lo que ve el
+ * usuario en WhatsApp: causa en claro + solución, y el detalle técnico
+ * compacto. `kind`/`network`/`detail` quedan para el log y para el router
+ * (que deja pasar estos mensajes en los comandos de YouTube).
+ */
+export class DownloadFailureError extends Error {
+  readonly kind: DownloadFailureKind
+  readonly network: CookieNetwork
+  readonly detail: string
+
+  constructor(kind: DownloadFailureKind, network: CookieNetwork, userMessage: string, detail: string) {
+    super(userMessage)
+    this.name = 'DownloadFailureError'
+    this.kind = kind
+    this.network = network
+    this.detail = detail
+  }
+}
+
+// Señales de que la plataforma pide inicio de sesión / verificación de
+// bot. Con cookies suelen resolverse; sin ellas, la solución es subirlas.
+const AUTH_PATTERNS = [
+  /sign in to confirm you'?re not a bot/i,
+  /not a bot/i,
+  /please sign in/i,
+  /login required/i,
+  /you need to log in/i,
+  /only available for registered users/i,
+  /this content is unreachable/i,
+  /you must log in to continue/i,
+  /requires authentication/i,
+  /confirm your age/i,
+  /use --cookies/i,
+  /requires cookies/i,
+  /401 unauthorized/i,
+  /403 forbidden/i,
+  /http error 403/i,
+  /authentication ?error/i,
+]
+
+// Límite de peticiones: no es falta de login, es bloqueo temporal.
+const RATE_PATTERNS = [
+  /429/,
+  /too many requests/i,
+  /rate[- ]?limit/i,
+]
+
+// El contenido ya no existe / es privado: las cookies no lo arreglan.
+const UNAVAILABLE_PATTERNS = [
+  /not available/i,
+  /no longer available/i,
+  /private video/i,
+  /this video is unavailable/i,
+  /content isn'?t available/i,
+  /404 not found/i,
+]
+
+// Instagram/X: el error combinado "gallery-dl falló (...) y el reintento
+// con yt-dlp también (...)" sin más señal: si fallaron las dos sin
+// cookies, casi siempre es login requerido (caso real .ig /p/ sin cookies:
+// gallery-dl salida 4 + yt-dlp salida 1).
+const COMBINED_FALLBACK_PATTERN = /gallery-dl falló .* reintento con yt-dlp también/i
+
+// Errores que ya son claros para el usuario: no se reescriben.
+const ALREADY_CLEAR_PATTERN = /^(El archivo supera el límite configurado|Indica un enlace|La URL no pertenece|URL .* inválida|Solo se permiten URLs)/i
+
+function failure(
+  kind: DownloadFailureKind,
+  network: CookieNetwork,
+  cause: string,
+  detail: string,
+): DownloadFailureError {
+  const userMessage = detail ? `${cause}\n\nDetalle: ${detail}` : cause
+  return new DownloadFailureError(kind, network, userMessage, detail)
+}
+
+/**
+ * Traduce un error de descarga local a causa en claro. `cookiesUsed`
+ * indica si la descarga usó archivo de cookies: sin cookies, un fallo de
+ * login/bloqueo se reporta como "faltan las cookies" con su solución; con
+ * cookies, como bloqueo de la plataforma (las cookies pueden estar
+ * vencidas). El detalle técnico original se conserva en el mensaje y en
+ * `DownloadFailureError.detail` (el log lo muestra).
+ */
+export function classifyDownloadError(error: unknown, network: CookieNetwork, cookiesUsed: boolean): Error {
+  if (error instanceof DownloadFailureError) return error
+  const label = DOWNLOAD_NETWORK_LABELS[network]
+  const message = error instanceof Error ? error.message : String(error)
+  if (ALREADY_CLEAR_PATTERN.test(message)) return error instanceof Error ? error : new Error(message)
+
+  const stderr = error instanceof TrackedToolError ? error.stderr : ''
+  const code = error instanceof TrackedToolError ? error.toolCode : undefined
+  const haystack = `${stderr}\n${message}`.toLowerCase()
+  const detail = error instanceof TrackedToolError ? error.message : compactError(message, 500)
+
+  const toolMatch = /spawn (yt-dlp|gallery-dl|ffmpeg) ENOENT/i.exec(message) ?? /spawn (yt-dlp|gallery-dl|ffmpeg) ENOENT/i.exec(stderr)
+  if (code === 'ENOENT' || toolMatch || /\bENOENT\b/.test(haystack)) {
+    const tool = toolMatch?.[1] ?? 'yt-dlp'
+    return failure('tool-missing', network, `Falta la herramienta ${tool} en el servidor; no se puede descargar sin ella.`, detail)
+  }
+  if (/no produjo archivos/i.test(message)) {
+    return failure('no-files', network, 'La descarga no produjo archivos para este enlace.', detail)
+  }
+  if (UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(haystack))) {
+    return new DownloadFailureError('unknown', network, `No se pudo descargar: ${detail}`, detail)
+  }
+  const isAuth = AUTH_PATTERNS.some((pattern) => pattern.test(haystack))
+  const isRate = RATE_PATTERNS.some((pattern) => pattern.test(haystack))
+  const isCombinedFallback = COMBINED_FALLBACK_PATTERN.test(message)
+  if (isAuth || (isCombinedFallback && !cookiesUsed)) {
+    if (!cookiesUsed) {
+      return failure(
+        'missing-cookies',
+        network,
+        `Faltan las cookies de ${label}. Súbelas con .cookies ${network} y vuelve a intentarlo.`,
+        detail,
+      )
+    }
+    return failure(
+      'blocked',
+      network,
+      `La descarga fue bloqueada por ${label} (pide iniciar sesión o verificación). Prueba con cookies nuevas con .cookies ${network}.`,
+      detail,
+    )
+  }
+  if (isRate) {
+    return failure(
+      'blocked',
+      network,
+      `La descarga fue bloqueada por ${label} (demasiadas peticiones). Espera unos minutos o sube cookies con .cookies ${network}.`,
+      detail,
+    )
+  }
+  return new DownloadFailureError('unknown', network, `No se pudo descargar: ${detail}`, detail)
 }

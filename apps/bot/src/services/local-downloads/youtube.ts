@@ -25,6 +25,7 @@
 import path from 'node:path'
 import { cookieArgsFor } from './cookies.js'
 import {
+  classifyDownloadError,
   ensureTempDir,
   extractFirstUrl,
   listProducedFiles,
@@ -65,12 +66,17 @@ async function download(
   const url = assertYouTubeUrl(extracted)
   await ensureTempDir(tempDir)
   const cookieArgs = await cookieArgsFor('youtube')
+  const cookiesUsed = cookieArgs.length > 0
   const output = path.join(tempDir, '%(title)s.%(ext)s')
+  // Video: prefer H.264 + AAC (WhatsApp plays AVC in MP4; VP9-in-MP4 from
+  // `bestvideo+bestaudio` arrives unplayable, same as Instagram reels —
+  // see instagram.ts). `best` (combined H.264 ≤720p) before the plain
+  // merge fallback.
   const args = kind === 'video'
     ? [
       '--js-runtimes', 'node',
       ...cookieArgs,
-      '--format', 'bestvideo+bestaudio/best',
+      '--format', 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/best/bv*+ba/b',
       '--merge-output-format', 'mp4',
       '--output', output,
       '--embed-metadata',
@@ -91,15 +97,19 @@ async function download(
       '--quiet',
       url,
     ]
-  await runTrackedTool('yt-dlp', kind === 'video' ? 'yt-dlp youtube video' : 'yt-dlp youtube mp3', args)
-  const files = await listProducedFiles(tempDir, url)
-  if (!files.length) throw new Error('YouTube no produjo archivos para este enlace.')
-  return {
-    files,
-    sourceUrl: url,
-    provider: 'yt-dlp',
-    cookiesUsed: cookieArgs.length > 0,
-    kind,
+  try {
+    await runTrackedTool('yt-dlp', kind === 'video' ? 'yt-dlp youtube video' : 'yt-dlp youtube mp3', args)
+    const files = await listProducedFiles(tempDir, url)
+    if (!files.length) throw new Error('YouTube no produjo archivos para este enlace.')
+    return {
+      files,
+      sourceUrl: url,
+      provider: 'yt-dlp',
+      cookiesUsed,
+      kind,
+    }
+  } catch (error) {
+    throw classifyDownloadError(error, 'youtube', cookiesUsed)
   }
 }
 
