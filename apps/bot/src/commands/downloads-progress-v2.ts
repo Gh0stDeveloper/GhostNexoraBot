@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { createDownloadProgress } from '../services/progress.js'
 import { downloadSocialVideo, downloadSoundCloud } from '../services/downloader.js'
@@ -5,7 +8,7 @@ import { downloadMediaFire } from '../services/mediafire.js'
 import { downloadAptoideApk } from '../services/aptoide.js'
 import { searchTikTokVideos } from '../services/tiktok-search.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
-import { downloadXMedia } from '../services/download-providers/x.js'
+import { downloadFromUrl as downloadXFromUrl } from '../services/local-downloads/x.js'
 import { downloadProvidersV3Commands } from './download-providers-v3.js'
 
 function isUrl(value: string) { try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false } }
@@ -17,8 +20,12 @@ async function socialDownload(ctx: LegacyCompatibleCommandContext, name: string,
   await progress.update('downloading', 'Obteniendo y validando el archivo')
 
   if (platform === 'twitter') {
-    const result = await downloadXMedia(url)
+    // Descarga local (Fase 1: services/local-downloads/x.ts). Sin API
+    // oficial de X ni Lempi: gallery-dl primero, yt-dlp de respaldo, en
+    // tempDir; envío y borrado en `finally` (send-then-delete).
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ghostnexora-local-x-'))
     try {
+      const result = await downloadXFromUrl(url, tempDir)
       const total = result.files.reduce((sum, file) => sum + file.size, 0)
       await progress.update('sending', `${result.files.length} archivo(s) · ${size(total)} · ${result.provider}`)
       for (const [index, file] of result.files.entries()) {
@@ -38,7 +45,7 @@ async function socialDownload(ctx: LegacyCompatibleCommandContext, name: string,
       recordSubbotDownload(ctx.instanceId, total)
       await progress.update('done', `${result.files.length} archivo(s) enviados.`)
     } finally {
-      await result.cleanup()
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
     }
     return
   }

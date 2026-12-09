@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { sendCarousel, sendInteractiveCard } from '../services/interactive.js'
 import { createDownloadProgress } from '../services/progress.js'
-import { downloadLempiMedia } from '../services/lempi-api.js'
+import { downloadFromUrl as downloadTikTokFromUrl } from '../services/local-downloads/tiktok.js'
 import {
-  downloadLempiTikTokVideo,
-  getLempiTikTokProfileV2,
-  searchLempiTikTokProfilesV2,
-  searchLempiTikTokVideosV2,
-  type LempiTikTokVideo,
-} from '../services/lempi-media-endpoints.js'
+  listTikTokProfileVideos,
+  searchTikTokProfilesByName,
+  type ProfileSearchResult,
+  type ProfileVideo,
+} from '../services/local-downloads/search.js'
+import { searchTikTokVideos, type TikTokVideoSearchResult } from '../services/tiktok-search.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
 
 const TOKEN_TTL_MS = 30 * 60_000
@@ -17,10 +20,10 @@ const MAX_RESULTS = 8
 
 type CachedVideo = {
   url: string
-  directUrl?: string
   title: string
   username?: string
   thumbnail?: string
+  duration?: number
   views?: number
   likes?: number
   expiresAt: number
@@ -36,6 +39,12 @@ function compact(value?: number) {
 
 function bytes(value: number) {
   return value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(1)} MB`
+}
+
+function duration(value?: number) {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return undefined
+  const seconds = Math.floor(value)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
 function requireText(value: string, usage: string) {
@@ -58,16 +67,33 @@ function looksLikeUrl(value: string) {
   return /^https?:\/\//i.test(value.trim())
 }
 
-function remember(item: LempiTikTokVideo) {
-  const token = `tt_${createHash('sha256').update(`${item.url}:${item.downloadUrl}`).digest('hex').slice(0, 16)}`
+// ---------------------------------------------------------------------------
+// RUTEO EXPLÍCITO (fix del bug de confusión enlace/búsqueda):
+// un enlace de TikTok DESCARGA, el texto plano BUSCA. El enlace se detecta
+// en CUALQUIER posición del texto pegado (con palabras alrededor, acortado
+// vm/vt.tiktok.com, o sin esquema) y decide solo: ningún texto sin enlace
+// llega a la descarga y ningún enlace llega a la búsqueda. El test del
+// enlace va PRIMERO en tiktok() y es la única puerta a downloadTikTok().
+// ---------------------------------------------------------------------------
+const TIKTOK_LINK_PATTERN = /(?:https?:\/\/)?(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\/[^\s]+/i
+
+function extractTikTokLink(input: string): string | undefined {
+  const match = TIKTOK_LINK_PATTERN.exec(input)
+  if (!match) return undefined
+  const raw = match[0]
+  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+}
+
+function remember(item: ProfileVideo | TikTokVideoSearchResult, username?: string) {
+  const token = `tt_${createHash('sha256').update(item.url).digest('hex').slice(0, 16)}`
   videos.set(token, {
     url: item.url,
-    directUrl: item.downloadUrl,
-    title: item.title || (item.username ? `Video de @${item.username}` : 'Video de TikTok'),
-    username: item.username,
-    thumbnail: item.thumbnail,
-    views: item.views,
-    likes: item.likes,
+    title: item.title || (username ? `Video de @${username}` : 'Video de TikTok'),
+    username: username ?? ('username' in item ? item.username : undefined),
+    thumbnail: 'thumbnailUrl' in item ? item.thumbnailUrl : item.thumbnail,
+    duration: 'duration' in item ? item.duration : undefined,
+    views: 'views' in item ? item.views : undefined,
+    likes: 'likes' in item ? item.likes : undefined,
     expiresAt: Date.now() + TOKEN_TTL_MS,
   })
   return token
@@ -82,47 +108,74 @@ function getVideo(token: string) {
   return row
 }
 
-async function downloadTikTok(ctx: LegacyCompatibleCommandContext, source: string, title?: string, directUrl?: string) {
-  if (!directUrl && !isTikTokUrl(source)) throw new Error('La URL no pertenece a TikTok.')
+async function downloadTikTok(ctx: LegacyCompatibleCommandContext, source: string, title?: string) {
+  if (!isTikTokUrl(source)) throw new Error('La URL no pertenece a TikTok.')
   const progress = await createDownloadProgress(ctx, 'TikTok · video')
   await progress.update('downloading', title ? `Descargando: ${title.slice(0, 90)}` : 'Preparando y descargando el video…')
-  let result
+  // Descarga local (Fase 1: services/local-downloads/tiktok.ts). Sin Lempi:
+  // video o post de fotos (imágenes + audio MP3) en tempDir, envío y
+  // borrado en `finally` (send-then-delete).
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ghostnexora-local-tt-'))
   try {
-    result = directUrl
-      ? await downloadLempiMedia(directUrl, { kind: 'video', baseName: 'tiktok-video' })
-      : await downloadLempiTikTokVideo(source, 'tiktok-video')
-  } catch {
-    throw new Error('No se pudo descargar ese video en este momento.')
-  }
-  try {
-    await progress.update('sending', `${bytes(result.size)} · enviando a WhatsApp`)
-    await ctx.socket.sendMessage(ctx.chatId, {
-      video: { url: result.filePath },
-      mimetype: 'video/mp4',
-      caption: [
-        '🎵 *TIKTOK*',
-        title ? `🎬 ${title.slice(0, 180)}` : '',
-        `📦 ${bytes(result.size)}`,
-        '👻 Ghost Nexora Bot',
-      ].filter(Boolean).join('\n'),
-    }, { quoted: ctx.message })
-    recordSubbotDownload(ctx.instanceId, result.size)
-    await progress.update('done', `${bytes(result.size)} enviados.`)
+    const result = await downloadTikTokFromUrl(source, tempDir)
+    if (!result.files.length) throw new Error('TikTok no produjo archivos para este enlace.')
+    const total = result.files.reduce((sum, file) => sum + file.size, 0)
+    await progress.update('sending', `${result.files.length} archivo(s) · ${bytes(total)} · enviando a WhatsApp`)
+    for (const [index, file] of result.files.entries()) {
+      const caption = index === 0
+        ? [
+          '🎵 *TIKTOK*',
+          title ? `🎬 ${title.slice(0, 180)}` : '',
+          `📦 ${bytes(total)}`,
+          '👻 Ghost Nexora Bot',
+        ].filter(Boolean).join('\n')
+        : undefined
+      if (file.kind === 'image') {
+        await ctx.socket.sendMessage(ctx.chatId, { image: { url: file.filePath }, caption }, { quoted: ctx.message })
+      } else if (file.kind === 'audio') {
+        // WhatsApp no expone caption normal para audio; la ficha va antes.
+        if (caption) await ctx.socket.sendMessage(ctx.chatId, { text: caption }, { quoted: ctx.message })
+        await ctx.socket.sendMessage(ctx.chatId, {
+          audio: { url: file.filePath },
+          mimetype: 'audio/mpeg',
+          ptt: false,
+        }, { quoted: ctx.message })
+      } else {
+        await ctx.socket.sendMessage(ctx.chatId, {
+          video: { url: file.filePath },
+          mimetype: 'video/mp4',
+          caption,
+        }, { quoted: ctx.message })
+      }
+    }
+    if (result.audioError) {
+      await ctx.reply(`⚠️ TikTok: el audio del post de fotos no se pudo extraer (${result.audioError}). Las imágenes se enviaron igual.`)
+    }
+    recordSubbotDownload(ctx.instanceId, total)
+    await progress.update('done', `${bytes(total)} enviados.`)
   } finally {
-    await result.cleanup()
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
-function videoBody(item: LempiTikTokVideo) {
+function videoBody(item: ProfileVideo | TikTokVideoSearchResult, username?: string) {
+  const user = username ?? ('username' in item ? item.username : undefined)
   return [
     item.title?.slice(0, 90) || 'Video de TikTok',
-    item.username ? `Usuario: @${item.username}` : '',
-    item.views !== undefined ? `Vistas: ${compact(item.views)}` : '',
-    item.likes !== undefined ? `Likes: ${compact(item.likes)}` : '',
+    user ? `Usuario: @${user}` : '',
+    'duration' in item && item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
+    'views' in item && item.views !== undefined ? `Vistas: ${compact(item.views)}` : '',
+    'likes' in item && item.likes !== undefined ? `Likes: ${compact(item.likes)}` : '',
   ].filter(Boolean).join('\n').slice(0, 135)
 }
 
-async function showVideos(ctx: LegacyCompatibleCommandContext, title: string, body: string, rows: LempiTikTokVideo[]) {
+async function showVideos(
+  ctx: LegacyCompatibleCommandContext,
+  title: string,
+  body: string,
+  rows: Array<ProfileVideo | TikTokVideoSearchResult>,
+  username?: string,
+) {
   const unique = [...new Map(rows.map((item) => [item.url, item])).values()].slice(0, MAX_RESULTS)
   if (!unique.length) throw new Error('No encontré videos de TikTok para esa consulta.')
   await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
@@ -130,11 +183,12 @@ async function showVideos(ctx: LegacyCompatibleCommandContext, title: string, bo
     body,
     footer: 'Ghost Nexora Bot · TikTok',
     cards: unique.map((item, index) => {
-      const token = remember(item)
+      const token = remember(item, username)
+      const cardUser = username ?? ('username' in item ? item.username : undefined)
       return {
-        title: `#${index + 1} · ${item.username ? `@${item.username}` : 'TikTok'}`.slice(0, 80),
-        body: videoBody(item),
-        imageUrl: item.thumbnail,
+        title: `#${index + 1} · ${cardUser ? `@${cardUser}` : 'TikTok'}`.slice(0, 80),
+        body: videoBody(item, username),
+        imageUrl: 'thumbnailUrl' in item ? item.thumbnailUrl : item.thumbnail,
         buttons: [{ type: 'reply' as const, text: 'Seleccionar', id: `${ctx.prefix}tiktokselect ${token}` }],
       }
     }),
@@ -142,9 +196,12 @@ async function showVideos(ctx: LegacyCompatibleCommandContext, title: string, bo
 }
 
 async function searchVideos(ctx: LegacyCompatibleCommandContext, query: string) {
-  let rows: LempiTikTokVideo[]
+  // Sin Lempi: la búsqueda de videos por palabra usa el scraper del repo
+  // (services/tiktok-search.ts), el mismo que ya usaba downloads-progress-v2.
+  // La Fase 1 no trae búsqueda de videos por palabra (solo perfiles + feed).
+  let rows: TikTokVideoSearchResult[]
   try {
-    rows = await searchLempiTikTokVideosV2(query, MAX_RESULTS)
+    rows = await searchTikTokVideos(query, MAX_RESULTS)
   } catch {
     throw new Error('No se pudo completar la búsqueda de TikTok en este momento.')
   }
@@ -152,9 +209,9 @@ async function searchVideos(ctx: LegacyCompatibleCommandContext, query: string) 
 }
 
 async function searchProfiles(ctx: LegacyCompatibleCommandContext, query: string) {
-  let profiles
+  let profiles: ProfileSearchResult[]
   try {
-    profiles = await searchLempiTikTokProfilesV2(query, MAX_RESULTS)
+    profiles = await searchTikTokProfilesByName(query, MAX_RESULTS)
   } catch {
     throw new Error('No se pudo completar la búsqueda de perfiles en este momento.')
   }
@@ -168,40 +225,47 @@ async function searchProfiles(ctx: LegacyCompatibleCommandContext, query: string
       body: [
         profile.nickname?.slice(0, 70) ?? '',
         profile.followers !== undefined ? `Seguidores: ${compact(profile.followers)}` : '',
-        profile.videos !== undefined ? `Videos: ${compact(profile.videos)}` : '',
+        profile.videoCount !== undefined ? `Videos: ${compact(profile.videoCount)}` : '',
       ].filter(Boolean).join('\n').slice(0, 130) || 'Perfil público de TikTok',
-      imageUrl: profile.avatar,
+      imageUrl: profile.avatarUrl,
       buttons: [{ type: 'reply' as const, text: 'Ver perfil', id: `${ctx.prefix}tiktok profile @${profile.username}` }],
     })),
   })
 }
 
+function usernameFromProfileTarget(target: string): string {
+  const clean = target.trim().replace(/^@/, '')
+  const urlMatch = /tiktok\.com\/@([^/?#]+)/i.exec(clean)
+  return urlMatch?.[1] ? decodeURIComponent(urlMatch[1]) : clean
+}
+
 async function showProfile(ctx: LegacyCompatibleCommandContext, target: string) {
-  let profile
+  // Sin Lempi: el perfil se resuelve buscando por nombre y tomando la
+  // coincidencia exacta de username (igual que hacía getLempiTikTokProfileV2
+  // sobre la misma búsqueda). La tarjeta ya no trae bio, siguiendo, likes
+  // ni verificado: search.ts no los devuelve (ver WIRING-NOTES.md).
+  const clean = usernameFromProfileTarget(target)
+  let profiles: ProfileSearchResult[]
   try {
-    profile = await getLempiTikTokProfileV2(target)
+    profiles = await searchTikTokProfilesByName(clean, MAX_RESULTS)
   } catch {
     throw new Error('No se pudo obtener ese perfil de TikTok en este momento.')
   }
+  const profile = profiles.find((item) => item.username.toLowerCase() === clean.toLowerCase())
+  if (!profile) throw new Error(`No encontré el perfil @${clean} en TikTok. Revisa el nombre o usa ${ctx.prefix}tiktok profiles <nombre>.`)
   await sendInteractiveCard(ctx.socket, ctx.chatId, ctx.message, {
     title: profile.nickname ? `${profile.nickname} · @${profile.username}`.slice(0, 80) : `@${profile.username}`,
     body: [
-      profile.bio?.slice(0, 180) ?? '',
       profile.followers !== undefined ? `Seguidores: ${compact(profile.followers)}` : '',
-      profile.following !== undefined ? `Siguiendo: ${compact(profile.following)}` : '',
-      profile.likes !== undefined ? `Likes: ${compact(profile.likes)}` : '',
-      profile.videos !== undefined ? `Videos: ${compact(profile.videos)}` : '',
-      profile.verified !== undefined ? `Verificado: ${profile.verified ? 'sí' : 'no'}` : '',
+      profile.videoCount !== undefined ? `Videos: ${compact(profile.videoCount)}` : '',
     ].filter((value) => value !== '').join('\n'),
     footer: 'Ghost Nexora Bot · TikTok',
-    imageUrl: profile.avatar,
+    imageUrl: profile.avatarUrl,
   })
 
-  let feed: LempiTikTokVideo[] = []
+  let feed: ProfileVideo[] = []
   try {
-    feed = (await searchLempiTikTokVideosV2(`@${profile.username}`, MAX_RESULTS * 2))
-      .filter((item) => !item.username || item.username.toLowerCase() === profile.username.toLowerCase())
-      .slice(0, MAX_RESULTS)
+    feed = await listTikTokProfileVideos(profile.username, MAX_RESULTS)
   } catch {
     return
   }
@@ -209,8 +273,9 @@ async function showProfile(ctx: LegacyCompatibleCommandContext, target: string) 
   await showVideos(
     ctx,
     `🎬 @${profile.username} · VIDEOS`,
-    `Resultados públicos relacionados con @${profile.username}`,
+    `Videos públicos de @${profile.username} en orden`,
     feed,
+    profile.username,
   )
 }
 
@@ -222,6 +287,7 @@ async function selectVideo(ctx: LegacyCompatibleCommandContext) {
     title: item.username ? `🎵 @${item.username}` : '🎵 TikTok',
     body: [
       item.title.slice(0, 220),
+      item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
       item.views !== undefined ? `Vistas: ${compact(item.views)}` : '',
       item.likes !== undefined ? `Likes: ${compact(item.likes)}` : '',
     ].filter(Boolean).join('\n'),
@@ -234,22 +300,30 @@ async function selectVideo(ctx: LegacyCompatibleCommandContext) {
 async function downloadSelected(ctx: LegacyCompatibleCommandContext) {
   const tokenOrUrl = ctx.args[0] ?? ''
   if (!tokenOrUrl) throw new Error(`Uso: ${ctx.prefix}tiktokdl <resultado>`)
-  if (isTikTokUrl(tokenOrUrl)) {
-    await downloadTikTok(ctx, tokenOrUrl)
+  // Un enlace (también sin esquema o acortado) descarga directo; si no,
+  // es un token del carrusel.
+  const link = extractTikTokLink(tokenOrUrl)
+  if (link) {
+    await downloadTikTok(ctx, link)
     return
   }
   const item = getVideo(tokenOrUrl)
-  await downloadTikTok(ctx, item.url, item.title, item.directUrl)
+  await downloadTikTok(ctx, item.url, item.title)
 }
 
 async function tiktok(ctx: LegacyCompatibleCommandContext) {
   const input = requireText(ctx.argText, `Uso: ${ctx.prefix}tiktok <url|búsqueda> | ${ctx.prefix}tiktok profile <usuario>`)
 
-  if (looksLikeUrl(input)) {
-    if (!isTikTokUrl(input)) throw new Error('La URL indicada no pertenece a TikTok.')
-    await downloadTikTok(ctx, input)
+  // RUTEO EXPLÍCITO: el enlace va primero y decide solo. Un enlace pegado
+  // (con o sin esquema, con texto alrededor) DESCARGA; cualquier otro
+  // texto BUSCA. Un enlace http(s) que no es de TikTok se rechaza aquí,
+  // nunca llega a la búsqueda.
+  const link = extractTikTokLink(input)
+  if (link) {
+    await downloadTikTok(ctx, link)
     return
   }
+  if (looksLikeUrl(input)) throw new Error('La URL indicada no pertenece a TikTok.')
 
   const action = (ctx.args[0] ?? '').toLowerCase()
   if (['profile', 'perfil', 'user', 'usuario'].includes(action)) {
