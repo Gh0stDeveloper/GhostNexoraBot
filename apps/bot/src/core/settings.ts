@@ -8,6 +8,7 @@ interface RuntimeSettings {
   adultEnabled: boolean
   privateCommandsRequireAccess: boolean
   botAdmins: string[]
+  authorizedGroups: string[]
   botDisplayName: string
   currencyName: string
   language: LocaleCode
@@ -18,6 +19,11 @@ function normalizeNumber(value: string) {
   return value.replace(/\D/g, '')
 }
 
+export function normalizeGroupJid(value: string) {
+  const normalized = value.trim().toLowerCase()
+  return normalized.endsWith('@g.us') ? normalized : ''
+}
+
 export class SettingsStore {
   private readonly file = path.join(config.dataDir, 'settings.json')
   private data: RuntimeSettings = {
@@ -25,6 +31,7 @@ export class SettingsStore {
     adultEnabled: false,
     privateCommandsRequireAccess: true,
     botAdmins: [],
+    authorizedGroups: [],
     botDisplayName: config.botName,
     currencyName: 'Nexora Coins',
     language: 'es',
@@ -41,6 +48,7 @@ export class SettingsStore {
       // instalación antigua conservaba privateCommandsRequireAccess=false.
       this.data.privateCommandsRequireAccess = true
       if (Array.isArray(parsed.botAdmins)) this.data.botAdmins = [...new Set(parsed.botAdmins.map((value) => normalizeNumber(String(value))).filter(Boolean))]
+      if (Array.isArray(parsed.authorizedGroups)) this.data.authorizedGroups = [...new Set(parsed.authorizedGroups.map((value) => normalizeGroupJid(String(value))).filter(Boolean))]
       if (typeof parsed.botDisplayName === 'string' && parsed.botDisplayName.trim()) this.data.botDisplayName = parsed.botDisplayName.trim().slice(0, 60)
       if (typeof parsed.currencyName === 'string' && parsed.currencyName.trim()) this.data.currencyName = parsed.currencyName.trim().slice(0, 32)
       this.data.language = normalizeLocale(parsed.language, 'es')
@@ -55,6 +63,7 @@ export class SettingsStore {
   get adultEnabled() { return this.data.adultEnabled }
   get privateCommandsRequireAccess() { return true }
   get botAdmins() { return [...this.data.botAdmins] }
+  get authorizedGroups() { return [...this.data.authorizedGroups] }
   get botDisplayName() { return this.data.botDisplayName }
   get currencyName() { return this.data.currencyName }
   get language() { return this.data.language }
@@ -79,6 +88,28 @@ export class SettingsStore {
     this.data.botAdmins = this.data.botAdmins.filter((item) => item !== normalized)
     await this.save()
     return this.data.botAdmins.length !== before
+  }
+
+  isGroupAuthorized(groupJid: string) {
+    const normalized = normalizeGroupJid(groupJid)
+    return Boolean(normalized) && this.data.authorizedGroups.includes(normalized)
+  }
+
+  async addAuthorizedGroup(groupJid: string) {
+    const normalized = normalizeGroupJid(groupJid)
+    if (!normalized) throw new Error('JID de grupo inválido.')
+    if (!this.data.authorizedGroups.includes(normalized)) this.data.authorizedGroups.push(normalized)
+    await this.save()
+    return normalized
+  }
+
+  async removeAuthorizedGroup(groupJid: string) {
+    const normalized = normalizeGroupJid(groupJid)
+    if (!normalized) throw new Error('JID de grupo inválido.')
+    const before = this.data.authorizedGroups.length
+    this.data.authorizedGroups = this.data.authorizedGroups.filter((item) => item !== normalized)
+    await this.save()
+    return this.data.authorizedGroups.length !== before
   }
 
   async setBotDisplayName(name: string) {

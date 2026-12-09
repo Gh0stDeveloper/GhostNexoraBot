@@ -24,6 +24,7 @@ import {
 } from './services/control-api-v2.js'
 import { installAtomicWalletBridge } from './services/wallet-atomic.js'
 import { handleParticipantUpdateV2, moderateIncomingV2 } from './services/moderation-v2.js'
+import { enforceAuthorizedGroup } from './services/auto-leave-groups.js'
 import { observeMessageIdentity, resolveStoredIdentity } from './services/identity.js'
 import { handleKickSticker } from './services/human-stickers.js'
 import { maybeHumanInteraction } from './services/human-behavior-v8.js'
@@ -507,7 +508,12 @@ async function connect() {
   socket.ev.on('group-participants.update', (update) => {
     if (generation !== socketGeneration) return
     markMainSocketLive(socket)
-    void handleParticipantUpdateV2(socket, update).catch((error) =>
+    void (async () => {
+      // Si el bot fue agregado a un grupo no autorizado, se sale solo y
+      // no se corre la bienvenida/moderación de ese evento.
+      if (await enforceAuthorizedGroup(socket, update)) return
+      await handleParticipantUpdateV2(socket, update)
+    })().catch((error) =>
       logger.error({ error, groupId: update.id, action: update.action }, 'participant update failed'))
   })
 

@@ -1,5 +1,6 @@
 import { config } from '../config.js'
 import type { BotCommand } from '../types.js'
+import type { NexoraSocket } from '../core/legacy-whatsapp-command-context.js'
 import { getContextInfo, digitsFromJid } from '../utils/message.js'
 import { community } from '../services/community.js'
 import { subbotCustomization } from '../services/subbot-customization.js'
@@ -19,6 +20,46 @@ function targetNumber(ctx: Parameters<BotCommand['handler']>[0]) {
   const value = fromMention || direct
   if (!value) throw new Error('Menciona al usuario o indica su número internacional.')
   return value
+}
+
+function inviteCodeFrom(input: string) {
+  const match = /(?:https?:\/\/)?chat\.whatsapp\.com\/([A-Za-z0-9_-]{10,40})/i.exec(input.trim())
+  return match?.[1] ?? null
+}
+
+async function groupLabel(socket: NexoraSocket, groupJid: string) {
+  const metadata = await socket.groupMetadata(groupJid).catch(() => null)
+  return metadata?.subject || groupJid
+}
+
+/** Superficie mínima para resolver el grupo objetivo de .autogrupo. */
+export interface AutoLeaveGroupResolver {
+  isGroup: boolean
+  chatId: string
+  socket: {
+    groupGetInviteInfo(code: string): Promise<{ id: string }>
+  }
+}
+
+/**
+ * Resuelve el grupo objetivo de .autogrupo: sin argumento y dentro de un
+ * grupo es ese grupo; desde privado acepta el JID del grupo o su enlace
+ * de invitación (se resuelve con groupGetInviteInfo, sin unirse).
+ */
+export async function resolveAutoLeaveGroupTarget(ctx: AutoLeaveGroupResolver, rawArg?: string): Promise<string> {
+  const arg = (rawArg ?? '').trim()
+  if (!arg) {
+    if (!ctx.isGroup) throw new Error('Indica el grupo: usa el comando dentro del grupo, o pasa su JID o su enlace de invitación.')
+    return ctx.chatId
+  }
+  if (arg.toLowerCase().endsWith('@g.us')) return arg.toLowerCase()
+  const code = inviteCodeFrom(arg)
+  if (code) {
+    const info = await ctx.socket.groupGetInviteInfo(code).catch(() => null)
+    if (!info?.id) throw new Error('No pude resolver ese enlace de invitación. Revisa que el enlace sea válido.')
+    return info.id
+  }
+  throw new Error('Grupo no válido. Usa el JID del grupo (…@g.us) o un enlace https://chat.whatsapp.com/…')
 }
 
 function botNames(input: string) {
@@ -56,6 +97,43 @@ export const ownerCommands: BotCommand[] = [
       const ownerLines = config.owners.map((number) => `👑 +${number} · Owner`)
       const adminLines = admins.map((number) => `🛡️ +${number} · Admin global`)
       await ctx.reply(`╭━━〔 👑 *STAFF DE ${ctx.settings.botDisplayName.toUpperCase()}* 〕━━╮\n${[...ownerLines, ...adminLines].join('\n') || 'Sin staff configurado.'}\n╰━━━━━━━━━━━━━━━━╯`)
+    },
+  },
+  {
+    name: 'autogrupo', aliases: ['autogroup', 'groupauth'], category: 'owner', ownerOnly: true,
+    description: 'Autoriza o retira grupos donde el bot puede estar.', usage: 'autogrupo add|remove [grupo]',
+    async handler(ctx) {
+      const action = (ctx.args[0] ?? '').toLowerCase()
+      if (!['add', 'remove', 'agregar', 'eliminar'].includes(action)) throw new Error(`Uso: ${ctx.prefix}autogrupo add|remove [grupo]`)
+      const groupJid = await resolveAutoLeaveGroupTarget(ctx, ctx.args[1])
+      const label = await groupLabel(ctx.socket, groupJid)
+      if (action === 'add' || action === 'agregar') {
+        await ctx.settings.addAuthorizedGroup(groupJid)
+        await ctx.reply(`✅ *GRUPO AUTORIZADO*\n\n👥 ${label}\n🆔 ${groupJid}\n\nEl bot ya puede estar en este grupo.`)
+      } else {
+        const removed = await ctx.settings.removeAuthorizedGroup(groupJid)
+        if (!removed) {
+          await ctx.reply(`ℹ️ ${label} no estaba en la lista de grupos autorizados.`)
+          return
+        }
+        const inGroup = await ctx.socket.groupMetadata(groupJid).then(() => true).catch(() => false)
+        await ctx.reply(`🚪 *GRUPO NO AUTORIZADO*\n\n👥 ${label}\n🆔 ${groupJid}\n\n${inGroup ? 'Me salgo del grupo ahora.' : 'El bot no está dentro de ese grupo.'}`)
+        if (inGroup) {
+          await ctx.socket.groupLeave(groupJid).catch(() => undefined)
+        }
+      }
+    },
+  },
+  {
+    name: 'autogrupos', aliases: ['autogrouplist', 'listagrupos'], category: 'owner', staffOnly: true,
+    description: 'Lista los grupos autorizados del bot.',
+    async handler(ctx) {
+      const groups = ctx.settings.authorizedGroups
+      const lines: string[] = []
+      for (const groupJid of groups) {
+        lines.push(`👥 ${await groupLabel(ctx.socket, groupJid)}\n   🆔 ${groupJid}`)
+      }
+      await ctx.reply(`╭━━〔 👥 *GRUPOS AUTORIZADOS* 〕━━╮\n${lines.join('\n') || 'Sin grupos autorizados.'}\n╰━━━━━━━━━━━━━━━━╯\n\nLos grupos donde el bot ya está no necesitan estar en esta lista: solo los grupos nuevos donde lo agreguen se revisan.`)
     },
   },
   {
