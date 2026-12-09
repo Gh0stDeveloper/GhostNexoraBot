@@ -1,6 +1,7 @@
 import { inspect } from 'node:util'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { getMessageText } from '../utils/message.js'
 
@@ -18,7 +19,11 @@ const MAX_OUTPUT_CHARS = 3500
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
+// `require` para el código transpilado a CommonJS (snippets con `import`).
+const require = createRequire(import.meta.url)
+
 let typescriptAvailable: boolean | null = null
+let tsModule: typeof import('typescript') | null = null
 
 function stripCodeFences(code: string): string {
   const trimmed = code.trim()
@@ -52,15 +57,30 @@ function formatValue(value: unknown): string {
   return inspect(value, { depth: 4, maxArrayLength: 100, breakLength: 100, maxStringLength: 2000 })
 }
 
-async function maybeTranspile(code: string): Promise<{ code: string; transpiled: boolean }> {
+// `import`/`export` estáticos no caben en AsyncFunction: cuando el código
+// los trae, se transpila a CommonJS y el scope expone `require` (más
+// `module`/`exports`). Sin ellos, el transpile sigue en ESNext como antes.
+const HAS_IMPORT_EXPORT = /^\s*import\s+(?!\()|^\s*export\s/m
+
+export async function maybeTranspile(code: string): Promise<{ code: string; transpiled: boolean }> {
   if (typescriptAvailable === false) return { code, transpiled: false }
   try {
     const ts = await import('typescript')
+    tsModule = ts
     typescriptAvailable = true
     // TypeScript pasa intacto por transpileModule si es JS plano, y con
     // tipos se le quitan antes de ejecutar. No se toca nada más.
+    const commonJs = HAS_IMPORT_EXPORT.test(code)
     const out = ts.transpileModule(code, {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      compilerOptions: {
+        module: commonJs ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
+        // Sin esModuleInterop, `import fs from 'node:fs'` se transpila a
+        // `require("node:fs")` y el uso queda como `fs_1.default...`, que
+        // es undefined en un módulo CJS. Con interop, `__importDefault`
+        // envuelve y `.default` sí es el módulo.
+        ...(commonJs ? { esModuleInterop: true } : {}),
+        target: ts.ScriptTarget.ES2022,
+      },
     })
     return { code: out.outputText, transpiled: true }
   } catch {
@@ -75,22 +95,53 @@ type AsyncFunctionConstructor = new (
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as AsyncFunctionConstructor
 
-async function evaluate(code: string, scope: Record<string, unknown>): Promise<unknown> {
+// Parte el código en (todo menos la última sentencia, última sentencia)
+// cuando la última es una expresión, para poder devolver su valor. Así un
+// `.code import fs from 'node:fs'; fs.existsSync('/tmp')` muestra true en
+// vez de "Ejecutado sin valor de retorno". Devuelve null si no aplica: la
+// última sentencia no es una expresión (p. ej. un `return`, una
+// declaración o un `throw`) o no hay TypeScript para parsear.
+export function splitLastExpression(code: string): { prefix: string; last: string } | null {
+  const ts = tsModule
+  if (!ts) return null
+  try {
+    const sf = ts.createSourceFile('eval.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS)
+    const statements = sf.statements
+    if (statements.length === 0) return null
+    const last = statements[statements.length - 1]
+    if (!ts.isExpressionStatement(last)) return null
+    const lastText = code.slice(last.getStart(sf), last.end).replace(/;\s*$/, '')
+    if (!lastText.trim()) return null
+    return { prefix: code.slice(0, last.getStart(sf)), last: lastText }
+  } catch {
+    return null
+  }
+}
+
+export async function evaluate(code: string, scope: Record<string, unknown>): Promise<unknown> {
   const names = Object.keys(scope)
   const values = names.map((name) => scope[name])
-  // Primero se intenta como expresión (`return (...)`) para que un `.code
-  // 1+1` o `.code await sock.sendMessage(...)` devuelva el valor. Si eso
-  // no compila (declaraciones, varias sentencias...), se ejecuta tal cual.
+  // 1) Como expresión (`return (...)`) para que un `.code 1+1` o `.code
+  // await sock.sendMessage(...)` devuelva el valor. 2) Si eso no compila
+  // (varias sentencias...), se intenta devolver el valor de la última
+  // sentencia cuando es una expresión. 3) Si tampoco, se ejecuta tal cual
+  // (código con `return`, declaraciones, etc.).
   // La compilación se hace fuera del try de ejecución: un SyntaxError en
   // tiempo de ejecución (p. ej. JSON.parse) NO debe re-ejecutar el código.
   let fn: (...values: unknown[]) => Promise<unknown>
   try {
     fn = new AsyncFunction(...names, `return (\n${code}\n)`)
   } catch (error) {
-    if (error instanceof SyntaxError) {
-      fn = new AsyncFunction(...names, code)
+    if (!(error instanceof SyntaxError)) throw error
+    const split = splitLastExpression(code)
+    if (split) {
+      try {
+        fn = new AsyncFunction(...names, `${split.prefix}\nreturn (${split.last})`)
+      } catch {
+        fn = new AsyncFunction(...names, code)
+      }
     } else {
-      throw error
+      fn = new AsyncFunction(...names, code)
     }
   }
   let timer: NodeJS.Timeout | undefined
@@ -106,6 +157,108 @@ async function evaluate(code: string, scope: Record<string, unknown>): Promise<u
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+export interface RecordedSend {
+  jid: string
+  type: string
+  caption?: string
+  text?: string
+  keyId?: string
+}
+
+const SEND_TYPE_KEYS = [
+  'videoMessage',
+  'imageMessage',
+  'stickerMessage',
+  'audioMessage',
+  'documentMessage',
+  'conversation',
+  'text',
+  'pollCreationMessage',
+  'reactionMessage',
+  'contactMessage',
+  'locationMessage',
+]
+
+export function describeContent(content: unknown): { type: string; caption?: string; text?: string } {
+  if (!content || typeof content !== 'object') return { type: 'mensaje' }
+  const record = content as Record<string, unknown>
+  // Forma larga (WAMessage decodificado): videoMessage, imageMessage...
+  // con el caption anidado dentro del mensaje.
+  for (const key of SEND_TYPE_KEYS) {
+    if (record[key] === undefined) continue
+    const inner = record[key] as Record<string, unknown> | string
+    const caption =
+      typeof inner === 'object' && inner !== null && typeof inner.caption === 'string' ? inner.caption : undefined
+    const text = typeof record[key] === 'string' ? (record[key] as string) : undefined
+    return { type: key, caption, text }
+  }
+  // Forma corta (lo que recibe sock.sendMessage): { video, caption }.
+  // El caption va a nivel superior y la clave es `video`, no
+  // `videoMessage`; se muestra con el nombre largo para que el registro
+  // se lea igual en ambos casos.
+  const SHORT_TO_LONG: Record<string, string> = {
+    video: 'videoMessage',
+    image: 'imageMessage',
+    sticker: 'stickerMessage',
+    audio: 'audioMessage',
+    document: 'documentMessage',
+    text: 'conversation',
+    conversation: 'conversation',
+    poll: 'pollCreationMessage',
+    contact: 'contactMessage',
+    location: 'locationMessage',
+    react: 'reactionMessage',
+  }
+  for (const key of Object.keys(SHORT_TO_LONG)) {
+    if (record[key] === undefined) continue
+    const caption = typeof record.caption === 'string' ? record.caption : undefined
+    const text = typeof record[key] === 'string' ? (record[key] as string) : undefined
+    return { type: SHORT_TO_LONG[key] as string, caption, text }
+  }
+  return { type: Object.keys(record)[0] ?? 'mensaje' }
+}
+
+export function formatSends(sends: RecordedSend[]): string {
+  const shown = sends.slice(0, 5)
+  const lines = shown.map((send) => {
+    const detail = send.caption
+      ? ` — «${send.caption.slice(0, 120)}»`
+      : send.text
+        ? ` — «${send.text.slice(0, 120)}»`
+        : ''
+    const id = send.keyId ? ` (id: ${send.keyId})` : ''
+    return `• ${send.type} → ${send.jid}${detail}${id}`
+  })
+  if (sends.length > shown.length) lines.push(`… y ${sends.length - shown.length} más`)
+  return ['📤 Enviado en WhatsApp:', ...lines].join('\n')
+}
+
+// Envuelve el socket SOLO para este eval: registra cada sendMessage que el
+// snippet hace (destino, tipo, caption, id) sin cambiar argumentos ni valor
+// de retorno y sin tragar errores. No muta el socket original: el socket
+// localizado es un Proxy y su `sendMessage` se resuelve en cada acceso, así
+// que se envuelve con otro Proxy encima.
+export function createRecordingSocket(
+  sock: { sendMessage: (...args: any[]) => Promise<any> },
+  record: (send: RecordedSend) => void,
+): { sendMessage: (...args: any[]) => Promise<any> } {
+  return new Proxy(sock, {
+    get(target, property, receiver) {
+      if (property === 'sendMessage') {
+        return async (jid: string, content: unknown, options?: unknown) => {
+          const sent = await target.sendMessage(jid, content, options)
+          const described = describeContent(content)
+          const keyId = (sent as { key?: { id?: string } } | null | undefined)?.key?.id
+          record({ jid, ...described, keyId })
+          return sent
+        }
+      }
+      const value = Reflect.get(target, property, receiver)
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+    },
+  })
 }
 
 function truncate(text: string): string {
@@ -151,17 +304,45 @@ async function code(ctx: LegacyCompatibleCommandContext) {
     },
   }
 
+  // Registro de envíos: vive fuera del try/catch para que sobreviva aunque
+  // el snippet lance una excepción después de mandar algo.
+  const sends: RecordedSend[] = []
+  const recordSend = (send: RecordedSend) => {
+    sends.push(send)
+  }
+  const recordingSock = createRecordingSocket(ctx.socket, recordSend)
+  // `ctx.reply` NO pasa por `ctx.socket.sendMessage` (va por el adapter),
+  // así que también se envuelve para registrarlo. La respuesta final del
+  // comando usa el `ctx.reply` original, así que no se registra a sí misma.
+  const recordingReply = async (text: string) => {
+    const raw = await ctx.reply(text)
+    const keyId = (raw as { key?: { id?: string } } | null | undefined)?.key?.id
+    sends.push({ jid: ctx.chatId, type: 'conversation', text: text.slice(0, 120), keyId })
+    return raw
+  }
+  const scopedCtx = { ...ctx, socket: recordingSock, reply: recordingReply }
+
   // `sock` es el socket localizado del bot: sendMessage funciona con la
   // misma firma de Baileys. `from` es el chat donde se mandó el comando.
+  // `ctx` es el contexto completo (con `socket` y `reply` que registran
+  // los envíos). `require`/`module`/`exports` existen para el código
+  // transpilado a CommonJS (snippets con `import`). `cwd` es el directorio
+  // de trabajo del proceso, para construir rutas sin adivinar.
+  const moduleObj = { exports: {} as Record<string, unknown> }
   const scope: Record<string, unknown> = {
-    sock: ctx.socket,
+    sock: recordingSock,
+    ctx: scopedCtx,
     from: ctx.chatId,
     msg: ctx.message,
     sender: ctx.sender,
-    reply: ctx.reply,
+    reply: recordingReply,
     path,
     __dirname,
     __filename,
+    cwd: process.cwd(),
+    require,
+    module: moduleObj,
+    exports: moduleObj.exports,
     console: sandboxConsole,
   }
 
@@ -172,6 +353,15 @@ async function code(ctx: LegacyCompatibleCommandContext) {
     const parts: string[] = []
     if (logs.length > 0) parts.push(logs.join('\n'))
     parts.push(result === undefined && logs.length > 0 ? '' : formatValue(result))
+    if (typeof result === 'function') {
+      const name = (result as { name?: string }).name
+      parts.push(
+        name
+          ? `ℹ️ La función '${name}' se definió pero no se ejecutó. Llámala con \`await ${name}()\`.`
+          : 'ℹ️ El código devolvió una función que no se ejecutó. Guárdala en una variable y llámala con `await`.',
+      )
+    }
+    if (sends.length > 0) parts.push(formatSends(sends))
     const body = parts.filter((part) => part !== '').join('\n')
     const header = transpiled ? '💻 *.code* (TypeScript transpilado)' : '💻 *.code*'
     await ctx.reply(
@@ -200,6 +390,10 @@ async function code(ctx: LegacyCompatibleCommandContext) {
     if (logs.length > 0) parts.push(logs.join('\n'))
     parts.push(`❌ ${error instanceof Error ? error.name : 'Error'}: ${message}`)
     if (stack) parts.push(stack)
+    if (!transpiled && HAS_IMPORT_EXPORT.test(rawCode)) {
+      parts.push('💡 El código usa import/export y TypeScript no estaba disponible para transpilarlo.')
+    }
+    if (sends.length > 0) parts.push(formatSends(sends))
     await ctx.reply(
       truncate(['💻 *.code*', '━━━━━━━━━━━━━━', ...parts, `⏱ ${ms} ms`].join('\n')),
     )

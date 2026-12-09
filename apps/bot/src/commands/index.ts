@@ -107,6 +107,7 @@ import { happyModV19Commands } from './happymod-v19.js'
 import { commandSearchCommands } from './command-search.js'
 import { cookiesCommands } from './cookies.js'
 import { codeCommands } from './code.js'
+import { statusVideoCommands } from './status-video.js'
 
 // El stack local LLM depende de Ollama. Si OLLAMA_ENABLED=false, el router y el
 // menú no registran .llm/.minillm/.localai ni el control de conversación libre.
@@ -270,6 +271,8 @@ export const commands: BotCommand[] = [
   ...cookiesCommands,
   // .code junto a .cookies: mismo público (dueño y admins del bot).
   ...codeCommands,
+  // .agregarvideo junto a .code: publica estados, mismo público.
+  ...statusVideoCommands,
 ]
 
 setMenuCommandProvider(() => commands)
