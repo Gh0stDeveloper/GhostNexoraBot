@@ -37,7 +37,7 @@
  */
 import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { config } from '../config.js'
+import { config } from '../../config.js'
 
 export type CookieNetwork = 'youtube' | 'tiktok' | 'instagram' | 'x'
 

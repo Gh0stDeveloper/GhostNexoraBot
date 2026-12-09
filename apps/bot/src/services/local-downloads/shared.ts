@@ -23,7 +23,7 @@
 import { mkdir, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { execa } from 'execa'
-import { config } from '../config.js'
+import { config } from '../../config.js'
 import { createOpsJob } from '../ops-jobs.js'
 
 export type LocalMediaKind = 'image' | 'video' | 'audio' | 'unknown'

@@ -84,13 +84,24 @@ function extractTikTokLink(input: string): string | undefined {
   return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
 }
 
+// Miniatura de un vídeo, venga del feed local (ProfileVideo, con
+// `thumbnailUrl?`) o del scraper del repo (TikTokVideoSearchResult, con
+// `thumbnail?`). Un `in`-check directo no estrecha la unión: `thumbnailUrl`
+// es opcional en ProfileVideo, así que la rama falsa seguiría incluyendo
+// ProfileVideo y `item.thumbnail` no existiría ahí. Este guarda resuelve
+// cada tipo por la propiedad que sí declara.
+function thumbnailOf(item: ProfileVideo | TikTokVideoSearchResult): string | undefined {
+  if ('thumbnailUrl' in item && item.thumbnailUrl) return item.thumbnailUrl
+  return 'thumbnail' in item ? item.thumbnail : undefined
+}
+
 function remember(item: ProfileVideo | TikTokVideoSearchResult, username?: string) {
   const token = `tt_${createHash('sha256').update(item.url).digest('hex').slice(0, 16)}`
   videos.set(token, {
     url: item.url,
     title: item.title || (username ? `Video de @${username}` : 'Video de TikTok'),
     username: username ?? ('username' in item ? item.username : undefined),
-    thumbnail: 'thumbnailUrl' in item ? item.thumbnailUrl : item.thumbnail,
+    thumbnail: thumbnailOf(item),
     duration: 'duration' in item ? item.duration : undefined,
     views: 'views' in item ? item.views : undefined,
     likes: 'likes' in item ? item.likes : undefined,
@@ -188,7 +199,7 @@ async function showVideos(
       return {
         title: `#${index + 1} · ${cardUser ? `@${cardUser}` : 'TikTok'}`.slice(0, 80),
         body: videoBody(item, username),
-        imageUrl: 'thumbnailUrl' in item ? item.thumbnailUrl : item.thumbnail,
+        imageUrl: thumbnailOf(item),
         buttons: [{ type: 'reply' as const, text: 'Seleccionar', id: `${ctx.prefix}tiktokselect ${token}` }],
       }
     }),
