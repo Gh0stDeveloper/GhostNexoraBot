@@ -105,6 +105,7 @@ import { economyUiV18Commands } from './economy-ui-v18.js'
 import { automaticResponseCommands } from './automatic-responses.js'
 import { happyModV19Commands } from './happymod-v19.js'
 import { commandSearchCommands } from './command-search.js'
+import { cookiesCommands } from './cookies.js'
 
 // El stack local LLM depende de Ollama. Si OLLAMA_ENABLED=false, el router y el
 // menú no registran .llm/.minillm/.localai ni el control de conversación libre.
@@ -263,6 +264,9 @@ export const commands: BotCommand[] = [
   ...soundStickerCommands,
   ...messageInspectCommands,
   ...stickerPremiumCommands,
+  // .cookies al final: el router conserva el ÚLTIMO match, así que ningún
+  // `cookies` anterior (si lo hubiera) puede ensombrecerlo.
+  ...cookiesCommands,
 ]
 
 setMenuCommandProvider(() => commands)

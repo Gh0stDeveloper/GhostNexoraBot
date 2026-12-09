@@ -3,18 +3,13 @@ import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { sendCarousel, type InteractiveButton } from '../services/interactive.js'
 import {
   askLempiDeepSeek,
-  downloadLempiInstagram,
   downloadLempiMedia,
   resolveLempiHappyMod,
   searchLempiHappyMod,
-  searchLempiInstagram,
   searchLempiPinterest,
-  searchLempiTikTok,
   type LempiDownloadedMedia,
   type LempiHappyModResult,
-  type LempiInstagramResult,
   type LempiPinterestResult,
-  type LempiTikTokResult,
 } from '../services/lempi-api.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
 
@@ -55,17 +50,6 @@ function requireQuery(ctx: LegacyCompatibleCommandContext, usage: string) {
 function formatBytes(value: number) {
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`
   return `${(value / 1024 ** 2).toFixed(1)} MB`
-}
-
-function compact(value?: number) {
-  if (value === undefined || !Number.isFinite(value)) return 'N/D'
-  return new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-}
-
-function duration(value?: number) {
-  if (value === undefined || !Number.isFinite(value)) return 'N/D'
-  const seconds = Math.max(0, Math.floor(value))
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
 function inferFenceLanguage(lines: string[]) {
@@ -128,41 +112,6 @@ async function sendFormattedText(ctx: LegacyCompatibleCommandContext, text: stri
   for (const chunk of splitForWhatsApp(text)) await ctx.reply(chunk)
 }
 
-function tiktokBody(item: LempiTikTokResult) {
-  return [
-    item.title.slice(0, 480),
-    item.author?.username ? `Usuario: @${item.author.username}` : '',
-    item.author?.name ? `Creador: ${item.author.name}` : '',
-    item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
-    item.quality ? `Calidad: ${item.quality}` : '',
-    item.stats?.views !== undefined ? `Vistas: ${compact(item.stats.views)}` : '',
-    item.stats?.likes !== undefined ? `Likes: ${compact(item.stats.likes)}` : '',
-    item.music?.title ? `Audio: ${item.music.title}` : '',
-  ].filter(Boolean).join('\n')
-}
-
-async function showTikTok(ctx: LegacyCompatibleCommandContext, query: string) {
-  const results = await searchLempiTikTok(query)
-  if (!results.length) throw new Error('No encontré videos de TikTok para esa búsqueda.')
-  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
-    title: '🎵 TIKTOK · RESULTADOS',
-    body: `Resultados para: ${query}`,
-    footer: 'Ghost Nexora Bot',
-    cards: results.slice(0, 10).map((item, index) => {
-      const token = rememberDownload({ url: item.video!, kind: 'video', baseName: `tiktok-${index + 1}` })
-      return {
-        title: `#${index + 1} · ${(item.author?.username ? `@${item.author.username}` : 'TikTok')}`,
-        body: tiktokBody(item),
-        imageUrl: item.author?.avatar,
-        footer: 'Ghost Nexora Bot',
-        buttons: [
-          { type: 'reply', text: '⬇️ Descargar', id: `${ctx.prefix}tiktokdl ${token}` },
-        ],
-      }
-    }),
-  })
-}
-
 function pinterestBody(item: LempiPinterestResult) {
   return [
     item.title ? item.title.slice(0, 480) : 'Imagen de Pinterest',
@@ -208,69 +157,6 @@ async function showPinterest(ctx: LegacyCompatibleCommandContext, query: string)
   await ctx.reply(`📥 *PINTEREST*\n━━━━━━━━━━━━━━\n⬇️ Descargando ${Math.min(12, images.length)} imágenes...`)
   const sent = await sendImagesDirectly(ctx, images, 'Pinterest')
   await ctx.reply(`✅ *PINTEREST*\n━━━━━━━━━━━━━━\n📤 ${sent} imágenes enviadas.`)
-}
-
-function instagramBody(item: LempiInstagramResult) {
-  return [
-    item.title ? item.title.slice(0, 480) : 'Instagram',
-    item.author ? `Autor: ${item.author}` : '',
-    item.type ? `Tipo: ${item.type}` : '',
-    item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
-  ].filter(Boolean).join('\n')
-}
-
-function instagramMedia(item: LempiInstagramResult) {
-  if (item.video) return { url: item.video, kind: 'video' as const }
-  const image = item.image ?? item.download
-  if (image) return { url: image, kind: 'image' as const }
-  return null
-}
-
-async function showInstagram(ctx: LegacyCompatibleCommandContext, query: string) {
-  const results = await searchLempiInstagram(query, 10)
-  const usable = results
-    .map((item) => ({ item, media: instagramMedia(item) }))
-    .filter((value): value is { item: LempiInstagramResult; media: { url: string; kind: 'image' | 'video' } } => Boolean(value.media))
-  if (!usable.length) throw new Error('No encontré media de Instagram para esa búsqueda.')
-  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
-    title: '📸 INSTAGRAM · RESULTADOS',
-    body: `Resultados para: ${query}`,
-    footer: 'Ghost Nexora Bot',
-    cards: usable.slice(0, 10).map(({ item, media }, index) => {
-      const token = rememberDownload({ url: media.url, kind: media.kind, baseName: `instagram-${index + 1}` })
-      const buttons: InteractiveButton[] = [
-        { type: 'reply', text: '⬇️ Descargar', id: `${ctx.prefix}igdl ${token}` },
-      ]
-      if (item.url) buttons.push({ type: 'url', text: '🌐 Abrir', url: item.url })
-      return {
-        title: `#${index + 1} · ${item.author ? `@${item.author}` : 'Instagram'}`,
-        body: instagramBody(item),
-        imageUrl: item.thumbnail ?? (media.kind === 'image' ? media.url : undefined),
-        footer: 'Ghost Nexora Bot',
-        buttons,
-      }
-    }),
-  })
-}
-
-async function runInstagramDirect(ctx: LegacyCompatibleCommandContext, imagesOnly: boolean) {
-  const sourceUrl = ctx.args[0]?.trim()
-  if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) {
-    throw new Error(`Uso: ${ctx.prefix}${imagesOnly ? 'igimg' : 'ig'} <url de Instagram>`)
-  }
-  await ctx.reply(`📥 *INSTAGRAM*\n━━━━━━━━━━━━━━\n⬇️ Descargando ${imagesOnly ? 'imágenes' : 'contenido'}...`)
-  const files = await downloadLempiInstagram(sourceUrl, imagesOnly)
-  let total = 0
-  try {
-    for (const [index, file] of files.entries()) {
-      total += file.size
-      await sendDownloadedMedia(ctx, file, 'INSTAGRAM', index === 0)
-    }
-  } finally {
-    await Promise.all(files.map((file) => file.cleanup()))
-  }
-  recordSubbotDownload(ctx.instanceId, total)
-  await ctx.reply(`✅ *INSTAGRAM*\n━━━━━━━━━━━━━━\n📤 ${files.length} archivo(s) enviados.`)
 }
 
 function happyModBody(item: LempiHappyModResult) {
@@ -343,70 +229,9 @@ async function sendPendingDownload(ctx: LegacyCompatibleCommandContext, token: s
 }
 
 export const lempiApiCommands: BotCommand[] = [
-  {
-    name: 'tiktok',
-    aliases: ['tt'],
-    category: 'downloads',
-    description: 'Busca videos públicos de TikTok.',
-    usage: 'tiktok <búsqueda>',
-    async handler(ctx) {
-      await showTikTok(ctx, requireQuery(ctx, `Uso: ${ctx.prefix}tiktok <búsqueda>`))
-    },
-  },
-  {
-    name: 'tiktokdl',
-    aliases: ['ttdl'],
-    category: 'downloads',
-    description: 'Descarga un video seleccionado.',
-    usage: 'tiktokdl <token>',
-    async handler(ctx) {
-      const token = ctx.args[0]
-      if (!token) throw new Error(`Uso: ${ctx.prefix}tiktokdl <token>`)
-      await sendPendingDownload(ctx, token, 'TIKTOK')
-    },
-  },
-  {
-    name: 'instagram',
-    aliases: ['insta'],
-    category: 'downloads',
-    description: 'Busca media pública de Instagram.',
-    usage: 'instagram <búsqueda>',
-    async handler(ctx) {
-      await showInstagram(ctx, requireQuery(ctx, `Uso: ${ctx.prefix}instagram <búsqueda>`))
-    },
-  },
-  {
-    name: 'ig',
-    aliases: [],
-    category: 'downloads',
-    description: 'Descarga contenido público de Instagram desde una URL.',
-    usage: 'ig <url>',
-    async handler(ctx) {
-      await runInstagramDirect(ctx, false)
-    },
-  },
-  {
-    name: 'igimg',
-    aliases: ['instagramimg', 'instagramimages', 'igimages'],
-    category: 'downloads',
-    description: 'Descarga las imágenes de una publicación pública de Instagram.',
-    usage: 'igimg <url>',
-    async handler(ctx) {
-      await runInstagramDirect(ctx, true)
-    },
-  },
-  {
-    name: 'igdl',
-    aliases: ['instadl', 'instagramdl'],
-    category: 'downloads',
-    description: 'Descarga un archivo de Instagram seleccionado.',
-    usage: 'igdl <token>',
-    async handler(ctx) {
-      const token = ctx.args[0]
-      if (!token) throw new Error(`Uso: ${ctx.prefix}igdl <token>`)
-      await sendPendingDownload(ctx, token, 'INSTAGRAM')
-    },
-  },
+  // TikTok/Instagram eliminados en la Fase 2: esos nombres los sirven ahora
+  // los comandos locales (tiktok-v15.ts, media-download-fixes-v2.ts). Este
+  // archivo conserva solo Pinterest, HappyMod y DeepSeek (siguen con Lempi).
   {
     name: 'pinterest',
     aliases: ['pin', 'pinterestimg', 'pinterestimages'],

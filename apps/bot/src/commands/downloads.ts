@@ -16,7 +16,6 @@ import { downloadMediaFire } from '../services/mediafire.js'
 import { resolveExternalSocial, type ExternalSocialPlatform } from '../services/social-external.js'
 import { sendCarousel } from '../services/interactive.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
-import { getTikTokProfile, searchTikTokProfiles, searchTikTokVideos } from '../services/tiktok-search.js'
 import { downloadAptoideApk, getAptoideApp, searchAptoideApps, type AptoideApp } from '../services/aptoide.js'
 
 function requireUrl(args: string[]) { const url = args[0]; if (!url) throw new Error('Debes indicar una URL.'); return url }
@@ -102,80 +101,6 @@ const socialCommand = (name: string, aliases: string[], platform: Exclude<Downlo
   },
 })
 
-async function showTikTokVideos(ctx: LegacyCompatibleCommandContext, query: string) {
-  const results = await searchTikTokVideos(query, 10)
-  if (!results.length) throw new Error('TikTok no devolvió videos públicos para esa búsqueda.')
-  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
-    title: '🎵 TIKTOK · VIDEOS',
-    body: `Resultados para: ${query}`,
-    footer: 'Ghost Nexora Bot',
-    cards: results.map((item, index) => ({
-      title: `#${index + 1} · ${item.username ? `@${item.username}` : 'TikTok'}`,
-      body: [
-        item.title,
-        item.nickname ? `Creador: ${item.nickname}` : '',
-        item.views !== undefined ? `Vistas: ${compact(item.views)}` : '',
-        item.likes !== undefined ? `Likes: ${compact(item.likes)}` : '',
-      ].filter(Boolean).join('\n'),
-      imageUrl: item.thumbnail,
-      buttons: [
-        { type: 'reply', text: '⬇️ Descargar', id: `${ctx.prefix}tiktok ${item.url}` },
-        ...(item.username ? [{ type: 'reply' as const, text: '👤 Perfil', id: `${ctx.prefix}tiktok profile @${item.username}` }] : []),
-        { type: 'url', text: '🌐 Abrir', url: item.url },
-      ],
-    })),
-  })
-}
-
-async function showTikTokProfiles(ctx: LegacyCompatibleCommandContext, query: string) {
-  const profiles = await searchTikTokProfiles(query, 8)
-  if (!profiles.length) throw new Error('TikTok no devolvió perfiles públicos para esa búsqueda.')
-  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
-    title: '🎵 TIKTOK · PERFILES',
-    body: `Perfiles para: ${query}`,
-    footer: 'Ghost Nexora Bot',
-    cards: profiles.map((profile, index) => ({
-      title: `#${index + 1} · @${profile.username}`,
-      body: [
-        profile.nickname ?? '',
-        profile.followers !== undefined ? `Seguidores: ${compact(profile.followers)}` : '',
-        profile.likes !== undefined ? `Likes: ${compact(profile.likes)}` : '',
-        profile.videos !== undefined ? `Videos: ${compact(profile.videos)}` : '',
-        profile.bio ?? '',
-      ].filter(Boolean).join('\n'),
-      imageUrl: profile.avatar,
-      buttons: [
-        { type: 'reply', text: '👤 Ver perfil', id: `${ctx.prefix}tiktok profile @${profile.username}` },
-        { type: 'reply', text: '🎬 Buscar videos', id: `${ctx.prefix}tiktok search ${profile.username}` },
-        { type: 'url', text: '🌐 Abrir', url: profile.url },
-      ],
-    })),
-  })
-}
-
-async function showTikTokProfile(ctx: LegacyCompatibleCommandContext, input: string) {
-  const profile = await getTikTokProfile(input)
-  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
-    title: '🎵 TIKTOK · PERFIL',
-    body: `@${profile.username}`,
-    footer: 'Ghost Nexora Bot',
-    cards: [{
-      title: profile.nickname ? `${profile.nickname} · @${profile.username}` : `@${profile.username}`,
-      body: [
-        profile.bio ?? '',
-        profile.followers !== undefined ? `Seguidores: ${compact(profile.followers)}` : '',
-        profile.likes !== undefined ? `Likes: ${compact(profile.likes)}` : '',
-        profile.videos !== undefined ? `Videos: ${compact(profile.videos)}` : '',
-      ].filter(Boolean).join('\n') || `Perfil público @${profile.username}`,
-      imageUrl: profile.avatar,
-      buttons: [
-        { type: 'reply', text: '🎬 Buscar videos', id: `${ctx.prefix}tiktok search ${profile.username}` },
-        { type: 'url', text: '🌐 Abrir perfil', url: profile.url },
-      ],
-    }],
-  })
-}
-
 function apkTrust(app: AptoideApp) {
   if (app.trusted) return '✅ TRUSTED'
   if (app.malwareRank) return `⚠️ ${app.malwareRank}`
@@ -213,38 +138,6 @@ async function showApkSearch(ctx: LegacyCompatibleCommandContext, query: string)
       ],
     })),
   })
-}
-
-const tiktokCommand: BotCommand = {
-  name: 'tiktok', aliases: ['tt'], category: 'downloads',
-  description: 'Busca videos/perfiles públicos de TikTok o descarga un video por URL.',
-  usage: 'tiktok <url|búsqueda> | tiktok search <texto> | tiktok profiles <texto> | tiktok profile <usuario|url>',
-  async handler(ctx) {
-    const input = requireText(ctx.argText, 'Indica una URL, búsqueda o perfil de TikTok.')
-    if (/^https?:\/\//i.test(input)) {
-      await downloadSocialUrl(ctx, 'tiktok', 'tiktok', '🎵', input)
-      return
-    }
-
-    const action = (ctx.args[0] ?? '').toLowerCase()
-    if (['profiles', 'users', 'perfiles', 'usuarios'].includes(action)) {
-      const query = requireText(ctx.args.slice(1).join(' '), `Uso: ${ctx.prefix}tiktok profiles <usuario>`)
-      await showTikTokProfiles(ctx, query)
-      return
-    }
-    if (['profile', 'user', 'perfil', 'usuario'].includes(action)) {
-      const target = requireText(ctx.args.slice(1).join(' '), `Uso: ${ctx.prefix}tiktok profile <usuario|url>`)
-      await showTikTokProfile(ctx, target)
-      return
-    }
-    if (['search', 'videos', 'buscar'].includes(action)) {
-      const query = requireText(ctx.args.slice(1).join(' '), `Uso: ${ctx.prefix}tiktok search <texto>`)
-      await showTikTokVideos(ctx, query)
-      return
-    }
-
-    await showTikTokVideos(ctx, input)
-  },
 }
 
 export const downloadCommands: BotCommand[] = [
@@ -350,7 +243,6 @@ export const downloadCommands: BotCommand[] = [
       } finally { await result.cleanup() }
     },
   },
-  tiktokCommand,
   socialCommand('instagram', ['ig', 'insta'], 'instagram', '📸'),
   socialCommand('facebook', ['fb'], 'facebook', '📘'),
   socialCommand('twitter', ['x', 'tweet'], 'twitter', '🐦'),

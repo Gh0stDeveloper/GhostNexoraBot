@@ -1,17 +1,16 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import {
-  downloadYouTubeAudio,
-  downloadYouTubeVideo,
   getMediaInfo,
   searchYouTube,
-  type DownloadResult,
   type MediaInfo,
 } from '../services/downloader.js'
-import { downloadLempi } from '../services/lempi.js'
+import { downloadMp3, downloadVideo } from '../services/local-downloads/youtube.js'
 import { sendCarousel, sendInteractiveCard } from '../services/interactive.js'
 import { createDownloadProgress } from '../services/progress.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
-import { logger } from '../utils/logger.js'
 
 const youtubeHosts = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']
 const DOWNLOAD_QUALITIES = [144, 240, 360, 720] as const
@@ -41,9 +40,7 @@ function count(value?: number) {
   return Number.isFinite(value) ? Math.max(0, Number(value)).toLocaleString('es-MX') : undefined
 }
 
-type MediaFile = Pick<DownloadResult, 'filePath' | 'fileName' | 'size' | 'cleanup'> & { info?: MediaInfo }
-
-function mediaCaption(kind: 'audio' | 'video', info: MediaInfo | undefined, size: number, quality?: number) {
+function mediaCaption(kind: 'audio' | 'video', info: MediaInfo | undefined, size: number) {
   return [
     kind === 'audio' ? '🎵 *YOUTUBE · AUDIO*' : '🎬 *YOUTUBE · VIDEO*',
     '━━━━━━━━━━━━━━',
@@ -52,7 +49,9 @@ function mediaCaption(kind: 'audio' | 'video', info: MediaInfo | undefined, size
     count(info?.views) ? `👁️ Vistas: *${count(info?.views)}*` : '',
     count(info?.likes) ? `👍 Me gusta: *${count(info?.likes)}*` : '',
     duration(info?.duration) ? `⏱️ Duración: *${duration(info?.duration)}*` : '',
-    kind === 'video' && quality ? `🎞️ Calidad solicitada: *${quality}p*` : '',
+    // La descarga local siempre trae la mejor calidad disponible; la
+    // calidad elegida en el menú ya no se aplica (ver WIRING-NOTES.md).
+    kind === 'video' ? '🎞️ Calidad: *mejor disponible*' : '',
     `📦 Peso: *${bytes(size)}*`,
     info?.webpageUrl ? `🔗 ${info.webpageUrl}` : '',
   ].filter(Boolean).join('\n')
@@ -64,57 +63,53 @@ function wantsDocument(value?: string) {
 
 async function sendYoutube(ctx: LegacyCompatibleCommandContext, kind: 'audio' | 'video') {
   const url = youtubeUrl(ctx.args[0] ?? '')
-  const allowed = [144, 240, 360, 480, 720, 1080, 1440, 2160]
-  const requested = Number(ctx.args[1] ?? 720)
-  const quality = allowed.includes(requested) ? requested : 720
   const asDocument = kind === 'audio' ? wantsDocument(ctx.args[1]) : wantsDocument(ctx.args[2])
   const progressLabel = kind === 'audio'
     ? `YouTube · audio${asDocument ? ' documento' : ''}`
-    : `YouTube · video ${quality}p${asDocument ? ' documento' : ''}`
+    : `YouTube · video${asDocument ? ' documento' : ''}`
   const progress = await createDownloadProgress(ctx, progressLabel)
   const metadataPromise = getMediaInfo(url, 'youtube').catch(() => undefined)
   await progress.update('downloading', 'Preparando y descargando el contenido…')
 
-  let result: MediaFile | null = null
+  // Descarga local (Fase 1: services/local-downloads/youtube.ts). Sin
+  // Lempi y sin fallback legacy: downloadVideo/downloadMp3 escriben solo
+  // en tempDir y el llamador borra en `finally` (send-then-delete).
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ghostnexora-local-yt-'))
   try {
-    try {
-      result = await downloadLempi(url, kind, quality)
-    } catch (error) {
-      logger.warn({ error, kind }, 'Lempi failed; using legacy YouTube fallback')
-      await progress.update('downloading', 'Continuando la descarga…')
-      result = kind === 'audio' ? await downloadYouTubeAudio(url) : await downloadYouTubeVideo(url, quality)
-    }
+    const result = kind === 'audio' ? await downloadMp3(url, tempDir) : await downloadVideo(url, tempDir)
+    const file = result.files[0]
+    if (!file) throw new Error('YouTube no produjo archivos para este enlace.')
 
-    const info = result.info ?? await metadataPromise
-    await progress.update('sending', `${bytes(result.size)} · enviando a WhatsApp`)
-    const caption = mediaCaption(kind, info, result.size, kind === 'video' ? quality : undefined)
+    const info = await metadataPromise
+    await progress.update('sending', `${bytes(file.size)} · enviando a WhatsApp`)
+    const caption = mediaCaption(kind, info, file.size)
 
     if (asDocument) {
       await ctx.socket.sendMessage(ctx.chatId, {
-        document: { url: result.filePath },
+        document: { url: file.filePath },
         mimetype: kind === 'audio' ? 'audio/mpeg' : 'video/mp4',
-        fileName: result.fileName,
+        fileName: file.fileName,
         caption,
       }, { quoted: ctx.message })
     } else if (kind === 'audio') {
       // WhatsApp no expone un caption normal para mensajes de audio; la ficha se envía justo antes.
       await ctx.socket.sendMessage(ctx.chatId, { text: caption }, { quoted: ctx.message })
       await ctx.socket.sendMessage(ctx.chatId, {
-        audio: { url: result.filePath },
+        audio: { url: file.filePath },
         mimetype: 'audio/mpeg',
         ptt: false,
       }, { quoted: ctx.message })
     } else {
       await ctx.socket.sendMessage(ctx.chatId, {
-        video: { url: result.filePath },
+        video: { url: file.filePath },
         mimetype: 'video/mp4',
         caption,
       }, { quoted: ctx.message })
     }
-    recordSubbotDownload(ctx.instanceId, result.size)
-    await progress.update('done', `${bytes(result.size)} enviados correctamente.`)
+    recordSubbotDownload(ctx.instanceId, file.size)
+    await progress.update('done', `${bytes(file.size)} enviados correctamente.`)
   } finally {
-    if (result) await result.cleanup().catch(() => undefined)
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

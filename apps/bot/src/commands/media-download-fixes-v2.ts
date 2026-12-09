@@ -1,10 +1,58 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
-import { sendInteractiveCard } from '../services/interactive.js'
+import { sendCarousel, sendInteractiveCard } from '../services/interactive.js'
 import { downloadLempiMedia, searchLempiPinterest, type LempiDownloadedMedia } from '../services/lempi-api.js'
-import { downloadLempiInstagramV2, stalkLempiInstagram } from '../services/lempi-media-endpoints.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
+import { downloadFromUrl as downloadInstagramFromUrl } from '../services/local-downloads/instagram.js'
+import {
+  listInstagramProfileVideos,
+  searchInstagramProfilesByName,
+  type ProfileSearchResult,
+  type ProfileVideo,
+} from '../services/local-downloads/search.js'
+import type { LocalDownloadedFile } from '../services/local-downloads/shared.js'
 import { likeeCommands } from './likee.js'
 import { teraboxCommands } from './terabox.js'
+
+const IG_TOKEN_TTL_MS = 30 * 60_000
+const MAX_RESULTS = 8
+
+// Patrón de tokens copiado de tiktok-v15.ts (Map en memoria, TTL 30 min):
+// el video elegido en el carrusel se guarda por token y se descarga con
+// .igdl <token>. Tokens `ig_` + 16 hex del sha256 de la URL.
+type CachedInstagramVideo = {
+  url: string
+  title: string
+  thumbnail?: string
+  duration?: number
+  expiresAt: number
+}
+
+const instagramVideos = new Map<string, CachedInstagramVideo>()
+
+function rememberInstagramVideo(item: ProfileVideo) {
+  const token = `ig_${createHash('sha256').update(item.url).digest('hex').slice(0, 16)}`
+  instagramVideos.set(token, {
+    url: item.url,
+    title: item.title || 'Publicación de Instagram',
+    thumbnail: item.thumbnailUrl,
+    duration: item.duration,
+    expiresAt: Date.now() + IG_TOKEN_TTL_MS,
+  })
+  return token
+}
+
+function getInstagramVideo(token: string) {
+  const row = instagramVideos.get(token.trim())
+  if (!row || row.expiresAt <= Date.now()) {
+    instagramVideos.delete(token.trim())
+    throw new Error('Ese resultado de Instagram expiró. Repite la búsqueda o abre otra vez el perfil.')
+  }
+  return row
+}
 
 function requireUrl(value: string, usage: string) {
   const source = value.trim()
@@ -31,13 +79,13 @@ function formatBytes(value: number) {
   return `${(value / 1024 ** 2).toFixed(1)} MB`
 }
 
-function compact(value?: number) {
-  return value === undefined || !Number.isFinite(value)
-    ? undefined
-    : new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+function duration(value?: number) {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return undefined
+  const seconds = Math.floor(value)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-async function sendDownloadedMedia(ctx: LegacyCompatibleCommandContext, result: LempiDownloadedMedia, label: string, quoted = true) {
+async function sendDownloadedMedia(ctx: LegacyCompatibleCommandContext, result: LocalDownloadedFile, label: string, quoted = true) {
   const caption = `📥 *${label}*\n━━━━━━━━━━━━━━\n📦 ${formatBytes(result.size)}\n👻 Ghost Nexora Bot`
 
   if (result.kind === 'image') {
@@ -122,48 +170,145 @@ async function runInstagramDownload(ctx: LegacyCompatibleCommandContext, source:
   const sourceUrl = requireUrl(source, `Uso: ${ctx.prefix}${imagesOnly ? 'igimg' : 'ig'} <url de Instagram>`)
   await ctx.reply('📥 *INSTAGRAM*\n━━━━━━━━━━━━━━\n⬇️ Preparando la descarga...')
 
-  let files: LempiDownloadedMedia[]
+  // Descarga local (Fase 1: services/local-downloads/instagram.ts). Sin
+  // Lempi: reel/post/story en tempDir, envío y borrado en `finally`
+  // (send-then-delete). Con imagesOnly (.igimg) solo se envían imágenes.
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ghostnexora-local-ig-'))
   try {
-    files = await downloadLempiInstagramV2(sourceUrl, imagesOnly)
-  } catch {
-    throw new Error('No se pudo descargar ese contenido de Instagram en este momento.')
-  }
-  try {
+    const result = await downloadInstagramFromUrl(sourceUrl, tempDir)
+    let files = result.files
+    if (imagesOnly) {
+      files = files.filter((file) => file.kind === 'image')
+      if (!files.length) throw new Error('No encontré imágenes en esa publicación de Instagram.')
+    }
     for (const [index, file] of files.entries()) await sendDownloadedMedia(ctx, file, 'INSTAGRAM', index === 0)
     recordSubbotDownload(ctx.instanceId, files.reduce((total, file) => total + file.size, 0))
   } finally {
-    await Promise.all(files.map((file) => file.cleanup()))
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
-async function runInstagramProfile(ctx: LegacyCompatibleCommandContext, input: string) {
-  const target = input.trim()
-  if (!target) throw new Error(`Uso: ${ctx.prefix}ig profile <usuario>`)
-  let profile
+async function searchInstagramProfiles(ctx: LegacyCompatibleCommandContext, query: string) {
+  let profiles: ProfileSearchResult[]
   try {
-    profile = await stalkLempiInstagram(target)
-  } catch {
-    throw new Error('No se pudo obtener ese perfil de Instagram en este momento.')
+    profiles = await searchInstagramProfilesByName(query, MAX_RESULTS)
+  } catch (error) {
+    // search.ts ya explica el motivo (normalmente faltan las cookies).
+    throw new Error(error instanceof Error ? error.message : 'No se pudo completar la búsqueda de perfiles en este momento.')
   }
-  await sendInteractiveCard(ctx.socket, ctx.chatId, ctx.message, {
-    title: profile.name ? `${profile.name} · @${profile.username}`.slice(0, 80) : `@${profile.username}`,
-    body: [
-      profile.bio?.slice(0, 220) ?? '',
-      profile.followers !== undefined ? `Seguidores: ${compact(profile.followers)}` : '',
-      profile.following !== undefined ? `Siguiendo: ${compact(profile.following)}` : '',
-      profile.posts !== undefined ? `Publicaciones: ${compact(profile.posts)}` : '',
-      profile.verified !== undefined ? `Verificado: ${profile.verified ? 'sí' : 'no'}` : '',
-      profile.private !== undefined ? `Privado: ${profile.private ? 'sí' : 'no'}` : '',
-    ].filter((value) => value !== '').join('\n'),
+  if (!profiles.length) throw new Error('No encontré perfiles de Instagram para esa búsqueda.')
+  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
+    title: '👤 INSTAGRAM · PERFILES',
+    body: `Perfiles relacionados con: ${query}`,
     footer: 'Ghost Nexora Bot · Instagram',
-    imageUrl: profile.avatar,
+    cards: profiles.slice(0, MAX_RESULTS).map((profile, index) => ({
+      title: `#${index + 1} · @${profile.username}`.slice(0, 80),
+      body: profile.nickname?.slice(0, 130) ?? 'Perfil público de Instagram',
+      imageUrl: profile.avatarUrl,
+      buttons: [{ type: 'reply' as const, text: 'Ver perfil', id: `${ctx.prefix}ig profile @${profile.username}` }],
+    })),
   })
+}
+
+async function showInstagramVideos(ctx: LegacyCompatibleCommandContext, username: string) {
+  let feed: ProfileVideo[]
+  try {
+    feed = await listInstagramProfileVideos(username, MAX_RESULTS)
+  } catch (error) {
+    // listInstagramProfileVideos ya explica el motivo (normalmente faltan
+    // las cookies); si el perfil no tiene nada público, no se rompe el
+    // flujo: la tarjeta del perfil ya se mostró.
+    await ctx.reply(error instanceof Error ? error.message : 'No se pudieron listar las publicaciones de ese perfil.')
+    return
+  }
+  if (!feed.length) return
+  const unique = [...new Map(feed.map((item) => [item.url, item])).values()].slice(0, MAX_RESULTS)
+  await sendCarousel(ctx.socket, ctx.chatId, ctx.message, {
+    title: `🎬 @${username} · PUBLICACIONES`,
+    body: `Publicaciones públicas de @${username} en orden`,
+    footer: 'Ghost Nexora Bot · Instagram',
+    cards: unique.map((item, index) => {
+      const token = rememberInstagramVideo(item)
+      return {
+        title: `#${index + 1} · Instagram`.slice(0, 80),
+        body: [
+          item.title?.slice(0, 90) || 'Publicación de Instagram',
+          item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
+        ].filter(Boolean).join('\n').slice(0, 135),
+        imageUrl: item.thumbnailUrl,
+        buttons: [{ type: 'reply' as const, text: 'Seleccionar', id: `${ctx.prefix}igselect ${token}` }],
+      }
+    }),
+  })
+}
+
+async function runInstagramProfile(ctx: LegacyCompatibleCommandContext, input: string) {
+  // Sin Lempi: el perfil se resuelve buscando por nombre y tomando la
+  // coincidencia exacta de username (igual que TikTok en tiktok-v15.ts).
+  // La tarjeta ya no trae bio, seguidores, seguidos, nº de posts,
+  // verificado ni privado: topsearch no los devuelve (ver WIRING-NOTES.md).
+  // Acepta también la URL del perfil (instagram.com/<usuario>/).
+  const rawTarget = input.trim().replace(/^@/, '')
+  const urlMatch = /instagram\.com\/([^/?#]+)/i.exec(rawTarget)
+  const target = urlMatch?.[1] ? decodeURIComponent(urlMatch[1]) : rawTarget
+  if (!target) throw new Error(`Uso: ${ctx.prefix}ig profile <usuario>`)
+  let profiles: ProfileSearchResult[]
+  try {
+    profiles = await searchInstagramProfilesByName(target, MAX_RESULTS)
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : 'No se pudo obtener ese perfil de Instagram en este momento.')
+  }
+  const profile = profiles.find((item) => item.username.toLowerCase() === target.toLowerCase())
+  if (!profile) throw new Error(`No encontré el perfil @${target} en Instagram. Revisa el nombre o usa ${ctx.prefix}ig profiles <nombre>.`)
+  await sendInteractiveCard(ctx.socket, ctx.chatId, ctx.message, {
+    title: profile.nickname ? `${profile.nickname} · @${profile.username}`.slice(0, 80) : `@${profile.username}`,
+    body: `@${profile.username}`,
+    footer: 'Ghost Nexora Bot · Instagram',
+    imageUrl: profile.avatarUrl,
+  })
+
+  // Paso que faltaba: listar las publicaciones del perfil en orden,
+  // espejando showProfile() -> showVideos() de TikTok.
+  await showInstagramVideos(ctx, profile.username)
+}
+
+async function selectInstagramVideo(ctx: LegacyCompatibleCommandContext) {
+  const token = ctx.args[0] ?? ''
+  if (!token) throw new Error(`Usa primero ${ctx.prefix}ig profile <usuario> o ${ctx.prefix}ig profiles <nombre>.`)
+  const item = getInstagramVideo(token)
+  await sendInteractiveCard(ctx.socket, ctx.chatId, ctx.message, {
+    title: '📸 Instagram',
+    body: [
+      item.title.slice(0, 220),
+      item.duration !== undefined ? `Duración: ${duration(item.duration)}` : '',
+    ].filter(Boolean).join('\n'),
+    footer: 'Ghost Nexora Bot · Instagram',
+    imageUrl: item.thumbnail,
+    buttons: [{ type: 'reply', text: '⬇️ Descargar', id: `${ctx.prefix}igdl ${token}` }],
+  })
+}
+
+async function downloadSelectedInstagram(ctx: LegacyCompatibleCommandContext) {
+  const tokenOrUrl = ctx.args[0] ?? ''
+  if (!tokenOrUrl) throw new Error(`Uso: ${ctx.prefix}igdl <resultado>`)
+  if (/^https?:\/\//i.test(tokenOrUrl)) {
+    await runInstagramDownload(ctx, tokenOrUrl, false)
+    return
+  }
+  const item = getInstagramVideo(tokenOrUrl)
+  await runInstagramDownload(ctx, item.url, false)
 }
 
 async function instagram(ctx: LegacyCompatibleCommandContext) {
   const action = (ctx.args[0] ?? '').toLowerCase()
   if (['profile', 'perfil', 'user', 'usuario', 'stalk'].includes(action)) {
     await runInstagramProfile(ctx, ctx.args.slice(1).join(' '))
+    return
+  }
+  if (['profiles', 'perfiles', 'users', 'usuarios'].includes(action)) {
+    const query = ctx.args.slice(1).join(' ').trim()
+    if (query.length < 2) throw new Error(`Uso: ${ctx.prefix}ig profiles <nombre>`)
+    await searchInstagramProfiles(ctx, query)
     return
   }
   await runInstagramDownload(ctx, ctx.argText.trim(), false)
@@ -187,6 +332,21 @@ export const mediaDownloadFixCommands: BotCommand[] = [
     async handler(ctx) {
       await runInstagramDownload(ctx, ctx.argText.trim(), true)
     },
+  },
+  {
+    name: 'igselect',
+    aliases: [],
+    category: 'downloads',
+    description: 'Abre una publicación de Instagram seleccionada antes de descargarla.',
+    handler: selectInstagramVideo,
+  },
+  {
+    name: 'igdl',
+    aliases: ['instadl', 'instagramdl'],
+    category: 'downloads',
+    description: 'Descarga una publicación de Instagram seleccionada.',
+    usage: 'igdl <resultado>',
+    handler: downloadSelectedInstagram,
   },
   {
     name: 'pinterest',
