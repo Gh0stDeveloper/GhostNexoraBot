@@ -200,7 +200,7 @@ export const youtubeV3Commands: BotCommand[] = [
   { name: 'yts', aliases: ['ytsearch', 'buscarvideo'], category: 'downloads', description: 'Busca videos de YouTube en carrusel con un botón Seleccionar.', handler: yts },
   { name: 'ytformats', aliases: ['ytquality', 'ytcalidad', 'ytmenu'], category: 'downloads', description: 'Abre el menú interactivo de audio, calidad y tipo de descarga de YouTube.', usage: 'ytformats <url>', handler: youtubeDownloadMenu },
   { name: 'ytmp3', aliases: ['yta', 'ytaudio'], category: 'downloads', description: 'Descarga audio desde un enlace de YouTube.', usage: 'ytmp3 <url> [document]', handler: (ctx) => sendYoutube(ctx, 'audio') },
-  { name: 'ytmp4', aliases: ['ytv', 'ytvideo'], category: 'downloads', description: 'Descarga video desde un enlace de YouTube.', usage: 'ytmp4 <url> [calidad] [document]', handler: (ctx) => sendYoutube(ctx, 'video') },
+  { name: 'ytmp4', aliases: ['ytv', 'ytvideo', 'yt', 'youtube'], category: 'downloads', description: 'Descarga video desde un enlace de YouTube.', usage: 'ytmp4 <url> [calidad] [document]', handler: (ctx) => sendYoutube(ctx, 'video') },
   { name: 'play', aliases: ['playaudio'], category: 'downloads', description: 'Descarga audio desde un enlace de YouTube.', usage: 'play <url>', handler: (ctx) => sendYoutube(ctx, 'audio') },
   { name: 'playvideo', aliases: ['pv'], category: 'downloads', description: 'Descarga video desde un enlace de YouTube.', usage: 'playvideo <url> [calidad]', handler: (ctx) => sendYoutube(ctx, 'video') },
 ]

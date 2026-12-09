@@ -8,7 +8,7 @@
  * the convention already documented in `.env.example:82-84`:
  *
  *   /var/lib/ghost-nexora-bot/cookies/<red>/cookies.txt
- *   red = youtube | tiktok | instagram | x
+ *   red = youtube | tiktok | instagram | x | facebook
  *
  * Cookie-path decision: there is NO config value for a per-network cookies
  * directory — `config.ts` only has the single legacy `YTDLP_COOKIES_FILE`
@@ -39,9 +39,9 @@ import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from '../../config.js'
 
-export type CookieNetwork = 'youtube' | 'tiktok' | 'instagram' | 'x'
+export type CookieNetwork = 'youtube' | 'tiktok' | 'instagram' | 'x' | 'facebook'
 
-export const COOKIE_NETWORKS: readonly CookieNetwork[] = ['youtube', 'tiktok', 'instagram', 'x']
+export const COOKIE_NETWORKS: readonly CookieNetwork[] = ['youtube', 'tiktok', 'instagram', 'x', 'facebook']
 
 /** Documented cookies base dir (`.env.example:82-84`). See header note. */
 export const DEFAULT_COOKIES_BASE_DIR = '/var/lib/ghost-nexora-bot/cookies'

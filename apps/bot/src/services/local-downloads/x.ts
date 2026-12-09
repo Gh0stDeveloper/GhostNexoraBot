@@ -24,6 +24,7 @@
 import path from 'node:path'
 import { cookieArgsFor } from './cookies.js'
 import {
+  classifyDownloadError,
   compactError,
   ensureTempDir,
   extractFirstUrl,
@@ -72,40 +73,45 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<X
   const url = assertXUrl(extracted)
   await ensureTempDir(tempDir)
   const cookieArgs = await cookieArgsFor('x')
+  const cookiesUsed = cookieArgs.length > 0
 
   let fallbackUsed = false
   try {
-    await runTrackedTool('gallery-dl', 'gallery-dl x', [
-      ...cookieArgs,
-      '--destination', tempDir,
-      '--filename', '{author[name]}_{tweet_id}_{num:02d}.{extension}',
-      '--retweets', 'false',
-      url,
-    ])
-  } catch (error) {
-    const galleryError = compactError(error)
-    await runTrackedTool('yt-dlp', 'yt-dlp x fallback', [
-      '--js-runtimes', 'node',
-      ...cookieArgs,
-      '--format', 'bestvideo+bestaudio/best',
-      '--merge-output-format', 'mp4',
-      '--output', path.join(tempDir, '%(uploader)s_%(id)s.%(ext)s'),
-      '--no-warnings',
-      '--quiet',
-      url,
-    ]).catch((ytDlpError: unknown) => {
-      throw new Error(`X: gallery-dl falló (${galleryError}) y el reintento con yt-dlp también (${compactError(ytDlpError)}).`)
-    })
-    fallbackUsed = true
-  }
+    try {
+      await runTrackedTool('gallery-dl', 'gallery-dl x', [
+        ...cookieArgs,
+        '--destination', tempDir,
+        '--filename', '{author[name]}_{tweet_id}_{num:02d}.{extension}',
+        '--retweets', 'false',
+        url,
+      ])
+    } catch (error) {
+      const galleryError = compactError(error)
+      await runTrackedTool('yt-dlp', 'yt-dlp x fallback', [
+        '--js-runtimes', 'node',
+        ...cookieArgs,
+        '--format', 'bestvideo+bestaudio/best',
+        '--merge-output-format', 'mp4',
+        '--output', path.join(tempDir, '%(uploader)s_%(id)s.%(ext)s'),
+        '--no-warnings',
+        '--quiet',
+        url,
+      ]).catch((ytDlpError: unknown) => {
+        throw new Error(`X: gallery-dl falló (${galleryError}) y el reintento con yt-dlp también (${compactError(ytDlpError)}).`)
+      })
+      fallbackUsed = true
+    }
 
-  const files = await listProducedFiles(tempDir, url)
-  if (!files.length) throw new Error('X no produjo archivos para este enlace.')
-  return {
-    files,
-    sourceUrl: url,
-    provider: fallbackUsed ? 'gallery-dl→yt-dlp' : 'gallery-dl',
-    cookiesUsed: cookieArgs.length > 0,
-    fallbackUsed,
+    const files = await listProducedFiles(tempDir, url)
+    if (!files.length) throw new Error('X no produjo archivos para este enlace.')
+    return {
+      files,
+      sourceUrl: url,
+      provider: fallbackUsed ? 'gallery-dl→yt-dlp' : 'gallery-dl',
+      cookiesUsed,
+      fallbackUsed,
+    }
+  } catch (error) {
+    throw classifyDownloadError(error, 'x', cookiesUsed)
   }
 }

@@ -80,7 +80,7 @@ export const cookiesCommands: BotCommand[] = [
     aliases: [],
     category: 'tools',
     description: 'Guarda el archivo de cookies de una red para las descargas locales. Solo dueño y admins del bot.',
-    usage: 'cookies <youtube|tiktok|instagram|x> (adjuntando el archivo o respondiendo a él)',
+    usage: 'cookies <youtube|tiktok|instagram|x|facebook> (adjuntando el archivo o respondiendo a él)',
     staffOnly: true,
     handler: cookies,
   },
