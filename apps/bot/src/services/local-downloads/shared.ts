@@ -44,7 +44,7 @@ export interface LocalDownloadResult {
   cookiesUsed: boolean
 }
 
-export type TrackedTool = 'yt-dlp' | 'gallery-dl'
+export type TrackedTool = 'yt-dlp' | 'gallery-dl' | 'ffmpeg' | 'ffprobe'
 
 /**
  * Error de una herramienta externa (yt-dlp / gallery-dl) con el stderr
@@ -343,7 +343,7 @@ export function classifyDownloadError(error: unknown, network: CookieNetwork, co
   const haystack = `${stderr}\n${message}`.toLowerCase()
   const detail = error instanceof TrackedToolError ? error.message : compactError(message, 500)
 
-  const toolMatch = /spawn (yt-dlp|gallery-dl|ffmpeg) ENOENT/i.exec(message) ?? /spawn (yt-dlp|gallery-dl|ffmpeg) ENOENT/i.exec(stderr)
+  const toolMatch = /spawn (yt-dlp|gallery-dl|ffmpeg|ffprobe) ENOENT/i.exec(message) ?? /spawn (yt-dlp|gallery-dl|ffmpeg|ffprobe) ENOENT/i.exec(stderr)
   if (code === 'ENOENT' || toolMatch || /\bENOENT\b/.test(haystack)) {
     const tool = toolMatch?.[1] ?? 'yt-dlp'
     return failure('tool-missing', network, `Falta la herramienta ${tool} en el servidor; no se puede descargar sin ella.`, detail)

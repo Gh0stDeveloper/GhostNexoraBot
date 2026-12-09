@@ -16,6 +16,13 @@
  * - `/stories/` = story, `/p/` = post -> gallery-dl
  *   `--filename "{post_id}_{num:02d}.{extension}"`, and on gallery-dl
  *   failure retry with yt-dlp; unknown type -> yt-dlp.
+ * - Conversión REAL a MP4 reproducible en WhatsApp (2026-12-09):
+ *   el remux de yt-dlp solo cambia el contenedor, así que un video VP9
+ *   bajado en la VPS queda como VP9-in-MP4 y WhatsApp no lo reproduce.
+ *   Tras la descarga, cada video se sondea con ffprobe y solo si su
+ *   codec no es H.264/AAC se transcodifica con ffmpeg a H.264 + AAC con
+ *   faststart (ver `transcodeVideoToMp4IfNeeded`); si ya es H.264/AAC
+ *   no se toca, sin pérdida de calidad ni tiempo.
  * - Output name from the post shortcode in the URL
  *   (`instagram.com/(p|reel|tv)/<shortcode>`), fallback `"instagram"`.
  * - Cookies from the per-network file when present, passed as `--cookies`
@@ -37,6 +44,7 @@
  * here — Pedro's script is the spec.
  */
 import path from 'node:path'
+import { rename, rm } from 'node:fs/promises'
 import { cookieArgsFor } from './cookies.js'
 import {
   classifyDownloadError,
@@ -45,6 +53,7 @@ import {
   extractFirstUrl,
   listProducedFiles,
   runTrackedTool,
+  TrackedToolError,
   type LocalDownloadResult,
 } from './shared.js'
 
@@ -123,6 +132,67 @@ async function downloadPostOrStory(
   }
 }
 
+interface ProbeResult {
+  videoCodec: string | undefined
+  audioCodec: string | undefined
+}
+
+/**
+ * Codecs del archivo según ffprobe (JSON). Devuelve undefined si el
+ * archivo no se puede sondear: en ese caso se deja intacto, sin regresión
+ * respecto a antes del transcode. Si ffprobe no está instalado el fallo
+ * es real y se propaga: el clasificador lo traduce a "Falta la
+ * herramienta ffprobe en el servidor".
+ */
+async function probeCodecs(filePath: string): Promise<ProbeResult | undefined> {
+  try {
+    const { stdout } = await runTrackedTool('ffprobe', 'ffprobe instagram', [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,codec_name',
+      '-of', 'json',
+      filePath,
+    ])
+    const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string; codec_name?: string }> }
+    const video = parsed.streams?.find((stream) => stream.codec_type === 'video')
+    const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio')
+    return { videoCodec: video?.codec_name, audioCodec: audio?.codec_name }
+  } catch (error) {
+    if (error instanceof TrackedToolError && error.toolCode === 'ENOENT') throw error
+    return undefined
+  }
+}
+
+/**
+ * Conversión REAL a MP4 reproducible en WhatsApp. Si el video ya es
+ * H.264 + AAC (o H.264 sin audio) no se toca. Si no, se transcodifica
+ * con ffmpeg a H.264 + AAC con faststart y se reemplaza el original
+ * (el transcode va a un archivo temporal que se borra si ffmpeg falla).
+ * Devuelve true si transcodificó el archivo.
+ */
+export async function transcodeVideoToMp4IfNeeded(filePath: string): Promise<boolean> {
+  const codecs = await probeCodecs(filePath)
+  if (!codecs || codecs.videoCodec === undefined) return false
+  const videoOk = codecs.videoCodec === 'h264'
+  const audioOk = codecs.audioCodec === undefined || codecs.audioCodec === 'aac'
+  if (videoOk && audioOk) return false
+  const tmpPath = `${filePath}.transcoded.mp4`
+  try {
+    await runTrackedTool('ffmpeg', 'ffmpeg instagram transcode', [
+      '-y',
+      '-i', filePath,
+      ...(videoOk ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast']),
+      ...(codecs.audioCodec === undefined ? [] : audioOk ? ['-c:a', 'copy'] : ['-c:a', 'aac']),
+      '-movflags', '+faststart',
+      tmpPath,
+    ])
+  } catch (error) {
+    await rm(tmpPath, { force: true })
+    throw error
+  }
+  await rename(tmpPath, filePath)
+  return true
+}
+
 /**
  * Download an Instagram reel / post / story from a URL (or text
  * containing one). Writes ONLY into `tempDir`; the caller owns the
@@ -145,8 +215,17 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
       fallbackUsed = (await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)).fallbackUsed
     }
 
-    const files = await listProducedFiles(tempDir, url)
+    let files = await listProducedFiles(tempDir, url)
     if (!files.length) throw new Error('Instagram no produjo archivos para este enlace.')
+    if (type === 'video' || type === 'unknown') {
+      for (const file of files) {
+        if (file.kind === 'video') await transcodeVideoToMp4IfNeeded(file.filePath)
+      }
+      // El transcode puede cambiar el tamaño: re-listar para tamaños
+      // frescos y volver a aplicar el límite configurado.
+      files = await listProducedFiles(tempDir, url)
+      if (!files.length) throw new Error('Instagram no produjo archivos para este enlace.')
+    }
     return {
       files,
       sourceUrl: url,
