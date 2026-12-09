@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
+import { config } from '../config.js'
 import { downloadMessageMedia, type DownloadedMedia } from '../utils/message.js'
 
 // .guardarvideo — guarda en disco un vídeo enviado por WhatsApp y responde
@@ -15,14 +15,21 @@ import { downloadMessageMedia, type DownloadedMedia } from '../utils/message.js'
 //
 // La ruta es DEDICADA y distinta de `utils/video.mp4`: esa es la que lee
 // su snippet CrashUI y queda PROHIBIDA. Aquí se usa
-// `utils/welcome-video.mp4`, para no alimentar ese snippet.
+// `welcome-video.mp4` dentro del data dir, para no alimentar ese snippet.
+//
+// POR QUÉ NO `dist/utils/`: el servicio systemd del VPS
+// (`systemd/ghost-nexora-bot.service`) tiene `ProtectSystem=strict` con
+// `ReadWritePaths=/var/lib/ghost-nexora-bot` (STATE_DIR). El proceso del
+// bot ve todo el sistema de archivos en solo lectura salvo el state dir,
+// así que guardar en `/opt/ghost-nexora-bot/apps/bot/dist/utils/` falla
+// con `EROFS: read-only file system`. Por eso el vídeo va al data dir
+// (`config.dataDir`, `DATA_DIR`, por defecto `./data`; el instalador lo
+// pone en `${STATE_DIR}/data` = `/var/lib/ghost-nexora-bot/data` en el
+// VPS), que SÍ es escribible bajo ProtectSystem=strict — igual que las
+// cookies en `/var/lib/ghost-nexora-bot/cookies/<red>/cookies.txt`.
 
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
-
-// En el VPS el build vive en apps/bot/dist/commands, así que el archivo
-// queda en /opt/ghost-nexora-bot/apps/bot/dist/utils/welcome-video.mp4.
-export const WELCOME_VIDEO_PATH = path.join(__dirname, '..', 'utils', 'welcome-video.mp4')
+// En el VPS queda en /var/lib/ghost-nexora-bot/data/welcome-video.mp4.
+export const WELCOME_VIDEO_PATH = path.join(config.dataDir, 'welcome-video.mp4')
 
 export async function resolveSaveVideoInput(
   ctx: LegacyCompatibleCommandContext,
