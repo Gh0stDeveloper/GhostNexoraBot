@@ -5,12 +5,15 @@ import { createRequire } from 'node:module'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { getMessageText } from '../utils/message.js'
 
-// .code — eval para el dueño y los admins del bot.
+// .code — eval para el dueño y los admins del bot, y para el dueño de un
+// sub-bot (subbotOwnerAllowed: el dueño del sub-bot ejecuta código DENTRO
+// del proceso del bot con el socket de SU sub-bot, no el del principal).
 // El código corre DENTRO del proceso del bot (usuario ghostbot en la VPS),
 // así que tiene el mismo poder que el bot: leer archivos, la sesión, las
 // cookies, llamar APIs y mandar mensajes con `sock`. Por eso el comando es
-// staffOnly (dueño o admin del bot según settings.isBotAdmin) y NUNCA
-// admins de grupo: el router ya aplica esa guarda y el handler la repite.
+// staffOnly (dueño o admin del bot según settings.isBotAdmin, o dueño del
+// sub-bot) y NUNCA admins de grupo: el router ya aplica esa guarda y el
+// handler la repite.
 
 const MAX_CODE_BYTES = 64 * 1024
 const EVAL_TIMEOUT_MS = 30_000
@@ -268,9 +271,12 @@ function truncate(text: string): string {
 
 async function code(ctx: LegacyCompatibleCommandContext) {
   // Doble guarda: el router ya aplica `staffOnly: true` y el handler lo
-  // vuelve a comprobar por si el comando se invocara por otra vía.
-  if (!ctx.isOwner && !ctx.isBotStaff) {
-    throw new Error('Solo el dueño del bot y sus administradores pueden ejecutar código.')
+  // vuelve a comprobar por si el comando se invocara por otra vía. El
+  // dueño de un sub-bot también puede (subbotOwnerAllowed): su `sock` es
+  // el de su sub-bot, así que el código actúa como el sub-bot, no como
+  // el bot principal.
+  if (!ctx.isOwner && !ctx.isBotStaff && !ctx.isSubbotOwner) {
+    throw new Error('Solo el dueño del bot, sus administradores y el dueño de un sub-bot pueden ejecutar código.')
   }
 
   const rawCode = extractCode(ctx)
@@ -405,9 +411,10 @@ export const codeCommands: BotCommand[] = [
     name: 'code',
     aliases: ['eval'],
     category: 'owner',
-    description: 'Ejecuta código JavaScript/TypeScript en el proceso del bot. Solo dueño y admins del bot.',
+    description: 'Ejecuta código JavaScript/TypeScript en el proceso del bot. Solo dueño y admins del bot, y dueño del sub-bot (con el socket de su sub-bot).',
     usage: 'code <código JS/TS> (multilínea; devuelve el resultado o el error)',
     staffOnly: true,
+    subbotOwnerAllowed: true,
     discoverable: false,
     handler: code,
   },
