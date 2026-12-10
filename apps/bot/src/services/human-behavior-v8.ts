@@ -5,11 +5,16 @@ import { getMessageText } from '../utils/message.js'
 import { maybeSendHumanSticker } from './human-stickers.js'
 import { premiumStickersV18 } from './premium-stickers-v18.js'
 import { HUMAN_RULES, pickHumanReply } from './human-responses-v8.js'
+import { maybeSendStickerReaction } from './sticker-reaction.js'
 
 const REPLY_CHANCE = 0.20
 const DIRECT_REPLY_CHANCE = 0.55
 const GENERAL_REACTION_CHANCE = 0.35
 const MATCHED_REACTION_CHANCE = 0.78
+// Probabilidad de que, cuando el bot decide reaccionar, la reacción sea un
+// sticker pegado al mensaje (de la biblioteca de .botsticker / premium) en
+// vez de un emoji. 0.5 = mitad y mitad. Nunca manda ambas en un mensaje.
+const STICKER_REACTION_CHANCE = 0.5
 
 const reactionRules: Array<{ test: RegExp; emojis: string[] }> = [
   { test: /\b(hola|buenas|buenos dias|buenas tardes|buenas noches)\b/i, emojis: ['👋', '😊', '✨'] },
@@ -35,6 +40,10 @@ function pickReaction(text: string) {
 async function maybeReactToMessage(socket: WASocket, message: WAMessage, text: string, matched: boolean) {
   const chance = matched ? MATCHED_REACTION_CHANCE : GENERAL_REACTION_CHANCE
   if (Math.random() > chance) return false
+  // Solo en grupos: la reacción con sticker va pegada al mensaje y usa la
+  // biblioteca de .botsticker / premium. Si no hay stickers o el envío
+  // falla, se cae al emoji de siempre.
+  if (Math.random() <= STICKER_REACTION_CHANCE && (await maybeSendStickerReaction(socket, message))) return true
   const emoji = pickReaction(text)
   await socket.sendMessage(message.key.remoteJid!, { react: { text: emoji, key: message.key } }).catch(() => undefined)
   return true
