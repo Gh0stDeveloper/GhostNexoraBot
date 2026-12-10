@@ -13,6 +13,7 @@ export type InteractiveSelectSection = {
 export type InteractiveButton =
   | { type: 'reply'; text: string; id: string }
   | { type: 'url'; text: string; url: string }
+  | { type: 'copy'; text: string; code: string }
   | { type: 'select'; text: string; sections: InteractiveSelectSection[] }
 
 export type CarouselCard = {
@@ -102,6 +103,10 @@ export function interactiveButtonsToText(buttons: readonly InteractiveButton[]):
     }
     if (button.type === 'url') {
       lines.push(`${button.text}: ${button.url}`)
+      continue
+    }
+    if (button.type === 'copy') {
+      lines.push(`${button.text}: ${button.code}`)
       continue
     }
     if (button.text) lines.push(button.text)

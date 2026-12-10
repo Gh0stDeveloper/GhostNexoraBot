@@ -133,6 +133,7 @@ function outgoingSource(prepared: MediaPipelinePrepared): Buffer | { url: string
 
 function actionButton(action: UiAction): InteractiveButton {
   if (action.kind === 'url') return { type: 'url', text: action.label, url: action.value }
+  if (action.kind === 'copy') return { type: 'copy', text: action.label, code: action.value }
   return { type: 'reply', text: action.label, id: action.value }
 }
 
