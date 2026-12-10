@@ -135,7 +135,7 @@ async function routeMessage(sourceSocket: WASocket, message: WAMessage) {
   const handled = await router.handle(sourceSocket, message)
   if (handled) return
   if (chatId.endsWith('@g.us') && groupControlsV9.get(chatId).restrictedMode) return
-  await maybeHumanInteraction(sourceSocket, message).catch(() => false)
+  await maybeHumanInteraction(sourceSocket, message, { ownerJid }).catch(() => false)
 }
 
 async function startSocket() {

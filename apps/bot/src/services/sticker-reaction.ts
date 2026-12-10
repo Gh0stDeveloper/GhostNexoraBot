@@ -15,6 +15,10 @@ import { createStickerReactionQueue, type ReactionStickerEntry, type StickerReac
 // Los stickers de sonido crudo (audioStickerMessage) quedan fuera: su
 // forma de cable no es un stickerMessage plano, así que no pueden pegarse
 // como reacción con este payload.
+//
+// Cuando el sticker NO se puede pegar, las funciones devuelven la razón
+// real del fallo en vez de un simple false: el llamador avisa al dueño
+// de la instancia por DM (con throttle) y cae al emoji.
 
 const _b: Record<string, any> = {}
 async function baileys(): Promise<any> {
@@ -41,34 +45,62 @@ function listReactionPool(): ReactionStickerEntry[] {
   ]
 }
 
-async function buildStickerMessage(socket: WASocket, entry: ReactionStickerEntry): Promise<Record<string, unknown> | null> {
+export type StickerReactionResult =
+  | { ok: true; entry: ReactionStickerEntry }
+  | { ok: false; error: string; entry: ReactionStickerEntry }
+
+export type StickerReactionAttempt =
+  | { attempted: false; reason: string }
+  | { attempted: true; ok: true; entry: ReactionStickerEntry }
+  | { attempted: true; ok: false; error: string; entry?: ReactionStickerEntry }
+
+type BuiltSticker =
+  | { ok: true; stickerMessage: Record<string, unknown> }
+  | { ok: false; error: string }
+
+async function buildStickerMessage(socket: WASocket, entry: ReactionStickerEntry): Promise<BuiltSticker> {
   if (entry.kind === 'webp') {
     const row = economy.db.prepare('SELECT file_path AS filePath FROM global_stickers WHERE id = ?').get(entry.id) as { filePath?: string } | undefined
-    if (!row?.filePath) return null
+    if (!row?.filePath) return { ok: false, error: 'sticker-sin-fila-db' }
     const buffer = await readFile(row.filePath).catch(() => null)
-    if (!buffer?.length) return null
-    const b = await baileys()
-    const prepare = pick(b, 'prepareWAMessageMedia')
-    const prepared = await prepare({ sticker: buffer }, { upload: (socket as any).waUploadToServer })
-    return (prepared?.stickerMessage ?? null) as Record<string, unknown> | null
+    if (!buffer?.length) return { ok: false, error: 'sticker-archivo-no-legible' }
+    try {
+      const b = await baileys()
+      const prepare = pick(b, 'prepareWAMessageMedia')
+      const prepared = await prepare({ sticker: buffer }, { upload: (socket as any).waUploadToServer })
+      const stickerMessage = (prepared?.stickerMessage ?? null) as Record<string, unknown> | null
+      if (!stickerMessage) return { ok: false, error: 'sticker-preparar-sin-mensaje' }
+      return { ok: true, stickerMessage }
+    } catch (error) {
+      return { ok: false, error: `sticker-preparar-fallo: ${(error as Error)?.message ?? error}` }
+    }
   }
   const row = economy.db.prepare('SELECT payload_json AS payloadJson FROM global_premium_stickers WHERE id = ?').get(entry.id) as { payloadJson?: string } | undefined
-  if (!row?.payloadJson) return null
-  const payload = JSON.parse(row.payloadJson) as SerializedPremiumSticker
-  return deserializeSticker(payload) as Record<string, unknown>
+  if (!row?.payloadJson) return { ok: false, error: 'sticker-sin-fila-db' }
+  try {
+    const payload = JSON.parse(row.payloadJson) as SerializedPremiumSticker
+    return { ok: true, stickerMessage: deserializeSticker(payload) as Record<string, unknown> }
+  } catch (error) {
+    const message = (error as Error)?.message ?? String(error)
+    return { ok: false, error: message.includes('JSON') ? `sticker-lottie-json-invalido: ${message}` : `sticker-lottie-deserializar-fallo: ${message}` }
+  }
 }
 
 /**
- * Pega un sticker como reacción al mensaje (messageAssociation tipo 11).
- * Devuelve true si la reacción se envió; false si algo falló (el llamador
- * cae al emoji). Nunca lanza.
+ * Pega un stickerMessage ya construido como reacción al mensaje
+ * (messageAssociation tipo 11). Devuelve la razón real si el relay falla.
+ * Nunca lanza.
  */
-export async function sendStickerReaction(socket: WASocket, message: WAMessage, entry: ReactionStickerEntry): Promise<boolean> {
+export async function relayStickerReaction(
+  socket: WASocket,
+  message: WAMessage,
+  stickerMessage: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const chatId = message.key.remoteJid
-  if (!chatId?.endsWith('@g.us') || !message.key.id) return false
+  if (!chatId?.endsWith('@g.us') || !message.key.id) {
+    return { ok: false, error: !chatId?.endsWith('@g.us') ? 'no-es-grupo' : 'sin-id-mensaje' }
+  }
   try {
-    const stickerMessage = await buildStickerMessage(socket, entry)
-    if (!stickerMessage) return false
     const payload = {
       messageContextInfo: {
         messageAssociation: {
@@ -85,29 +117,73 @@ export async function sendStickerReaction(socket: WASocket, message: WAMessage, 
       stickerMessage,
     }
     await relayWhatsAppMessage(socket, chatId, payload)
-    return true
+    return { ok: true }
   } catch (error) {
-    console.log('[sticker-reaction] no pude reaccionar con sticker:', (error as Error)?.message ?? error)
-    return false
+    return { ok: false, error: `relay-fallo: ${(error as Error)?.message ?? error}` }
+  }
+}
+
+export interface SendStickerReactionDeps {
+  buildStickerMessage?: (socket: WASocket, entry: ReactionStickerEntry) => Promise<BuiltSticker>
+}
+
+/**
+ * Pega un sticker como reacción al mensaje (messageAssociation tipo 11).
+ * Devuelve `{ ok: true }` si la reacción se envió, o `{ ok: false, error }`
+ * con la razón real si algo falló (el llamador cae al emoji y avisa al
+ * dueño). Nunca lanza. `deps` existe solo como seam para los tests.
+ */
+export async function sendStickerReaction(
+  socket: WASocket,
+  message: WAMessage,
+  entry: ReactionStickerEntry,
+  deps: SendStickerReactionDeps = {},
+): Promise<StickerReactionResult> {
+  const chatId = message.key.remoteJid
+  if (!chatId?.endsWith('@g.us') || !message.key.id) {
+    return { ok: false, error: !chatId?.endsWith('@g.us') ? 'no-es-grupo' : 'sin-id-mensaje', entry }
+  }
+  try {
+    const build = deps.buildStickerMessage ?? buildStickerMessage
+    const built = await build(socket, entry)
+    if (!built.ok) {
+      console.log('[sticker-reaction] no pude reaccionar con sticker:', built.error)
+      return { ok: false, error: built.error, entry }
+    }
+    const sent = await relayStickerReaction(socket, message, built.stickerMessage)
+    if (!sent.ok) {
+      console.log('[sticker-reaction] no pude reaccionar con sticker:', sent.error)
+      return { ok: false, error: sent.error, entry }
+    }
+    return { ok: true, entry }
+  } catch (error) {
+    const reason = `inesperado: ${(error as Error)?.message ?? error}`
+    console.log('[sticker-reaction] no pude reaccionar con sticker:', reason)
+    return { ok: false, error: reason, entry }
   }
 }
 
 /**
  * Intenta una reacción con sticker sacando el siguiente de la bolsa
- * barajada. Solo en grupos. Devuelve false si no hay stickers en la
- * biblioteca o si el envío falló, para que el llamador use el emoji.
+ * barajada. Solo en grupos. `attempted: false` significa que ni siquiera
+ * se intentó (no es grupo, mensaje propio, o no hay stickers): ahí el
+ * llamador usa el emoji sin avisar nada. `attempted: true, ok: false`
+ * trae la razón real del fallo para avisar al dueño.
  */
-export async function maybeSendStickerReaction(socket: WASocket, message: WAMessage): Promise<boolean> {
+export async function maybeSendStickerReaction(socket: WASocket, message: WAMessage): Promise<StickerReactionAttempt> {
   const chatId = message.key.remoteJid
-  if (!chatId?.endsWith('@g.us') || message.key.fromMe) return false
+  if (!chatId?.endsWith('@g.us')) return { attempted: false, reason: 'no-es-grupo' }
+  if (message.key.fromMe) return { attempted: false, reason: 'mensaje-propio' }
   try {
     const pool = listReactionPool()
-    if (!pool.length) return false
+    if (!pool.length) return { attempted: false, reason: 'sin-stickers' }
     const entry = getQueue().next(pool)
-    if (!entry) return false
-    return await sendStickerReaction(socket, message, entry)
+    if (!entry) return { attempted: false, reason: 'sin-entrada' }
+    const result = await sendStickerReaction(socket, message, entry)
+    return { attempted: true, ...result }
   } catch (error) {
-    console.log('[sticker-reaction] no pude reaccionar con sticker:', (error as Error)?.message ?? error)
-    return false
+    const reason = `inesperado: ${(error as Error)?.message ?? error}`
+    console.log('[sticker-reaction] no pude reaccionar con sticker:', reason)
+    return { attempted: true, ok: false, error: reason }
   }
 }
