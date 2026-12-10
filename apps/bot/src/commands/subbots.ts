@@ -3,6 +3,7 @@ import { config } from '../config.js'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { economy, type SubbotRecord } from '../services/economy.js'
 import { subbotManager } from '../core/subbots.js'
+import { buildSubbotPairCard, buildSubbotPairText } from './subbot-pair-card.js'
 
 function fmtDate(value: number | null) { return value ? new Date(value).toLocaleString('es-MX') : 'N/D' }
 function webBase() { return config.publicWebUrl.replace(/\/$/, '') }
@@ -131,19 +132,14 @@ export const subbotCommands: BotCommand[] = [
           return
         }
         if (!result.code) throw new Error('WhatsApp no devolvió código ni QR de vinculación.')
-        const pretty = result.code.match(/.{1,4}/g)?.join('-') ?? result.code
-        await ctx.reply([
-          '🔗 *CÓDIGO DE SUBBOT*',
-          '',
-          `*${pretty}*`,
-          '',
-          'En el WhatsApp que quieres convertir en subbot:',
-          '*Dispositivos vinculados → Vincular un dispositivo → Vincular con número de teléfono.*',
-          '',
-          `El código es temporal y pertenece únicamente a tu instancia #${record.id}.`,
-          `El estado pasará a *online* solo cuando WhatsApp confirme la conexión.`,
-          `Si WhatsApp rechaza el código, usa *${ctx.prefix}subbot qr*.`
-        ].join('\n'))
+        // La tarjeta lleva el botón "Copiar código"; si el envío
+        // interactivo falla, el texto plano de siempre llega igual y el
+        // código nunca se pierde.
+        try {
+          await ctx.sendUi(buildSubbotPairCard(result.code, record.id, ctx.prefix))
+        } catch {
+          await ctx.reply(buildSubbotPairText(result.code, record.id, ctx.prefix))
+        }
         return
       }
 

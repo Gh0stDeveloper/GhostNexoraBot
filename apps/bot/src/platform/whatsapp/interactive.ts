@@ -36,6 +36,9 @@ function interactiveLocale(socket: WASocket, chatId: string): LocaleCode {
 function localizedButton(button: InteractiveButton, locale: LocaleCode): InteractiveButton {
   if (button.type === 'reply') return { ...button, text: localizeLegacyText(button.text, locale) }
   if (button.type === 'url') return { ...button, text: localizeLegacyText(button.text, locale) }
+  // copy: se localiza solo el texto del botón; el código NUNCA se toca
+  // (copy_code no es una clave localizada en el localized-socket).
+  if (button.type === 'copy') return { ...button, text: localizeLegacyText(button.text, locale) }
   return {
     ...button,
     text: localizeLegacyText(button.text, locale),
@@ -52,12 +55,18 @@ function localizedButton(button: InteractiveButton, locale: LocaleCode): Interac
   }
 }
 
-function nativeButton(button: InteractiveButton) {
+// Botón native-flow `cta_copy` de WhatsApp: al tocarlo copia `copy_code`
+// al portapapeles del teléfono y NO devuelve nada al bot (no hay tap que
+// manejar). Exportado para los tests (el mapeo es puro).
+export function nativeButton(button: InteractiveButton) {
   if (button.type === 'reply') {
     return { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: button.text, id: button.id }) }
   }
   if (button.type === 'url') {
     return { name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: button.text, url: button.url, merchant_url: button.url }) }
+  }
+  if (button.type === 'copy') {
+    return { name: 'cta_copy', buttonParamsJson: JSON.stringify({ display_text: button.text, copy_code: button.code }) }
   }
   return {
     name: 'single_select',

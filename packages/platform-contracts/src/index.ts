@@ -67,6 +67,7 @@ export interface PlatformCapabilities {
 export type UiAction =
   | { kind: 'command'; label: string; value: string }
   | { kind: 'url'; label: string; value: string }
+  | { kind: 'copy'; label: string; value: string }
 
 export interface UiItem {
   id: string
@@ -198,9 +199,9 @@ export function canExecuteWithCapabilityFallbacks(
 }
 
 function actionText(action: UiAction): string {
-  return action.kind === 'url'
-    ? `${action.label}: ${action.value}`
-    : `${action.label}: ${action.value}`
+  // copy: el value es el texto a copiar (p. ej. el código de vinculación
+  // crudo); en el fallback de texto se muestra para copiar/pegar a mano.
+  return `${action.label}: ${action.value}`
 }
 
 export function normalizedUiToText(ui: NormalizedUi): string {
