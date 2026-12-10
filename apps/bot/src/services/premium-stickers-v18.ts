@@ -30,7 +30,7 @@ db.exec(`
 
 type LooseSticker = Record<string, unknown>
 
-type SerializedPremiumSticker = {
+export type SerializedPremiumSticker = {
   url?: string
   fileSha256?: string
   fileEncSha256?: string
@@ -108,7 +108,7 @@ function serializeSticker(sticker: LooseSticker): SerializedPremiumSticker {
   }
 }
 
-function deserializeSticker(payload: SerializedPremiumSticker) {
+export function deserializeSticker(payload: SerializedPremiumSticker) {
   return {
     ...(payload.url ? { url: payload.url } : {}),
     ...(payload.fileSha256 ? { fileSha256: Buffer.from(payload.fileSha256, 'base64') } : {}),
