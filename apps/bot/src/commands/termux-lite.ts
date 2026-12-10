@@ -28,6 +28,7 @@ import { hentaiV9Commands } from './hentai-v9.js'
 import { privateAccessCommands } from './private-access.js'
 import { systemCommands } from './system.js'
 import { ownerCommands } from './owner.js'
+import { codeCommands } from './code.js'
 import { groupAdultModeCommands } from './group-adult-mode.js'
 import { v2Commands } from './v2.js'
 import { adultV2Commands } from './adult-v2.js'
@@ -128,6 +129,7 @@ const legacyTermuxCommands: BotCommand[] = [
   ...privateAccessCommands,
   ...systemCommands,
   ...ownerCommands,
+  ...codeCommands,
   ...groupAdultModeCommands,
   ...liteV2Commands,
   ...adultV2Commands,
