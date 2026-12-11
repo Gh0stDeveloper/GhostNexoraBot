@@ -5,6 +5,7 @@ import type { NeutralBotCommand } from '../types.js'
 import { config } from '../config.js'
 import { runSpeedTest, systemSnapshot } from '../services/system.js'
 import { createOpsJob } from '../services/ops-jobs.js'
+import { writeUpdateNotice } from '../services/update-notice.js'
 
 export const systemCommands: NeutralBotCommand[] = [
   {
@@ -73,17 +74,19 @@ export const systemCommands: NeutralBotCommand[] = [
 
       // Respondemos antes de crear la señal porque update.sh reiniciará el proceso
       // y la conexión puede cerrarse durante la propia actualización.
-      await ctx.reply([
-        '♻️ *ACTUALIZACIÓN SOLICITADA*',
-        '━━━━━━━━━━━━━━',
-        'Ghost Nexora Bot ejecutará el actualizador oficial de la VPS.',
-        'Se actualizarán código, dependencias y build, y el MainBot se reiniciará al finalizar.',
-        `Job: *${job.id}*`,
-        '',
-        'El comando no acepta parámetros ni ejecuta instrucciones arbitrarias.',
-      ].join('\n'))
+      await ctx.reply(ctx.t('update.requested', { jobId: job.id }))
 
       try {
+        // El marcador se escribe ANTES que el update-request: si falla, el
+        // comando falla sin disparar la actualización, así nunca hay un
+        // reinicio sin aviso de finalización. Vive en dataDir (no en dist,
+        // que se reconstruye) y lo consume el arranque tras el reinicio.
+        await writeUpdateNotice({
+          jobId: job.id,
+          chatId: ctx.chatId,
+          requestedBy: ctx.sender,
+          locale: ctx.locale,
+        })
         await writeFile(requestFile, JSON.stringify({
           source: 'command:actualizar',
           requestedAt: new Date().toISOString(),
