@@ -45,6 +45,10 @@ function listReactionPool(): ReactionStickerEntry[] {
   ]
 }
 
+export function reactionStickerCount(): number {
+  return listReactionPool().length
+}
+
 export type StickerReactionResult =
   | { ok: true; entry: ReactionStickerEntry }
   | { ok: false; error: string; entry: ReactionStickerEntry }
@@ -87,9 +91,53 @@ async function buildStickerMessage(socket: WASocket, entry: ReactionStickerEntry
 }
 
 /**
+ * Arma el payload de la reacción con sticker, campo por campo igual al de
+ * reagfig (payload de referencia de Pedro): messageAssociation tipo 11
+ * (STICKER_ANNOTATION) + parentMessageKey del mensaje objetivo +
+ * stickerMessage. Puro y testeable.
+ *
+ * - participant: el remitente del mensaje tal como llegó en key.participant
+ *   (LID en grupos LID, PN en grupos PN), igual que el contextInfo.participant
+ *   que usa reagfig. Solo si no hay participant se cae al remoteJid.
+ * - addressingMode: el modo real del mensaje (key.addressingMode) o 'lid'.
+ *   Ojo: el proto MessageKey NO tiene ese campo, así que Baileys lo descarta
+ *   al codificar; va aquí para que el payload sea fiel al de referencia.
+ * - fromMe: false siempre (el llamador nunca reacciona a mensajes propios).
+ */
+export function buildStickerReactionPayload(
+  message: WAMessage,
+  stickerMessage: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    messageContextInfo: {
+      messageAssociation: {
+        associationType: 11,
+        parentMessageKey: {
+          id: message.key.id,
+          participant: message.key.participant ?? message.key.remoteJid,
+          remoteJid: message.key.remoteJid,
+          addressingMode: message.key.addressingMode ?? 'lid',
+          fromMe: false,
+        },
+      },
+    },
+    stickerMessage,
+  }
+}
+
+/**
  * Pega un stickerMessage ya construido como reacción al mensaje
  * (messageAssociation tipo 11). Devuelve la razón real si el relay falla.
  * Nunca lanza.
+ *
+ * OJO: relayMessage de Baileys EXIGE el 3er argumento (opciones): sin él
+ * desestructura `undefined` y lanza TypeError antes de enviar nada. Por
+ * eso aquí se pasa `{}` explícito, igual que reagfig y que el resto de
+ * llamadores del repo. La reacción con sticker murió exactamente por
+ * llamar sin ese `{}`: cada intento fallaba con
+ * `relay-fallo: Cannot destructure property 'messageId' of 'undefined'`,
+ * el bot caía al emoji y mandaba el sticker aparte como mensaje normal
+ * (maybeConfiguredSticker), que es lo que Pedro vio.
  */
 export async function relayStickerReaction(
   socket: WASocket,
@@ -101,22 +149,8 @@ export async function relayStickerReaction(
     return { ok: false, error: !chatId?.endsWith('@g.us') ? 'no-es-grupo' : 'sin-id-mensaje' }
   }
   try {
-    const payload = {
-      messageContextInfo: {
-        messageAssociation: {
-          associationType: 11,
-          parentMessageKey: {
-            id: message.key.id,
-            participant: message.key.participant ?? message.key.remoteJid,
-            remoteJid: message.key.remoteJid,
-            addressingMode: 'lid',
-            fromMe: false,
-          },
-        },
-      },
-      stickerMessage,
-    }
-    await relayWhatsAppMessage(socket, chatId, payload)
+    const payload = buildStickerReactionPayload(message, stickerMessage)
+    await relayWhatsAppMessage(socket, chatId, payload, {})
     return { ok: true }
   } catch (error) {
     return { ok: false, error: `relay-fallo: ${(error as Error)?.message ?? error}` }
