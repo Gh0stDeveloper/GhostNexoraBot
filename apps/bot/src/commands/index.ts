@@ -103,6 +103,7 @@ import { groupInactivityV18Commands } from './group-inactivity-v18.js'
 import { stickerPremiumV18Commands } from './sticker-premium-v18.js'
 import { economyUiV18Commands } from './economy-ui-v18.js'
 import { automaticResponseCommands } from './automatic-responses.js'
+import { reactionModeCommands } from './reaction-mode.js'
 import { happyModV19Commands } from './happymod-v19.js'
 import { commandSearchCommands } from './command-search.js'
 import { cookiesCommands } from './cookies.js'
@@ -261,6 +262,7 @@ export const commands: BotCommand[] = [
   ...stickerPremiumV18Commands,
   ...economyUiV18Commands,
   ...automaticResponseCommands,
+  ...reactionModeCommands,
   ...happyModV19Commands,
   ...commandSearchCommands,
   ...soundStickerCommands,

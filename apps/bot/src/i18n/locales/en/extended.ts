@@ -109,4 +109,20 @@ export const messages: TranslationCatalog = {
   'discord.command.status': 'Discord runtime technical status. Owner required.',
   'discord.command.language': 'Configures personal, chat, or platform language.',
   'discord.command.language.value': 'es, en, inherit, or chat/bot followed by the language',
+
+  'reactionMode.mode.mixed': 'Mixed (emojis and stickers)',
+  'reactionMode.mode.emoji': 'Emojis only',
+  'reactionMode.mode.sticker': 'Stickers only',
+  'reactionMode.emoji.activated': '😊 *EMOJI-ONLY REACTIONS ENABLED*\n━━━━━━━━━━━━━━\nFrom now on the bot will react with emojis only.\n\n❌ Sticker reactions are now *disabled*.',
+  'reactionMode.sticker.activated': '🎭 *STICKER-ONLY REACTIONS ENABLED*\n━━━━━━━━━━━━━━\nFrom now on the bot will react with library stickers only.\n\n❌ Emoji reactions are now *disabled*.',
+  'reactionMode.sticker.empty': '⚠️ *NO STICKERS IN THE LIBRARY*\n━━━━━━━━━━━━━━\nSticker-only reaction mode was not enabled: the library is empty.\n\nAdd stickers with *{command}* and try again.',
+  'reactionMode.status': '⚙️ *REACTION MODE*\n━━━━━━━━━━━━━━\nCurrent mode: *{mode}*\n\n{emojiCommand}: emojis only.\n{stickerCommand}: stickers only.\n\nWith neither enabled, the mode is mixed (emojis and stickers).',
+  'reactionMode.usage': 'Usage: {command} [status]',
+
+  'update.requested': '♻️ *UPDATE REQUESTED*\n━━━━━━━━━━━━━━\nGhost Nexora Bot will run the official VPS updater.\nCode, dependencies and build will be updated, and MainBot will restart when finished.\n\n⏳ The update may take a few minutes. Please wait: I will let you know right here when it is done.\n\nJob: *{jobId}*\n\nThe command takes no parameters and runs no arbitrary instructions.',
+  'update.unknown': 'unknown',
+  'update.notice.completed': '✅ *UPDATE COMPLETED*\n━━━━━━━━━━━━━━\nGhost Nexora Bot was updated and restarted successfully.\n\nVersion: *{version}*\nCommit: *{sha}*\n\nYou can keep using the bot as usual.',
+  'update.notice.failed': '❌ *UPDATE FAILED*\n━━━━━━━━━━━━━━\nThe bot update failed at stage *{stage}*.\n\n{error}\n\nThe bot is still on the previous version. Check the VPS log or try again with *.actualizar*.',
+  'update.notice.cancelled': '⚠️ *UPDATE CANCELLED*\n━━━━━━━━━━━━━━\nThe bot update was cancelled at stage *{stage}*.\n\nThe bot is still on the previous version.',
+  'update.notice.noDetail': 'No further detail.',
 }

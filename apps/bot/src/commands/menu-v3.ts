@@ -131,7 +131,7 @@ const sections: Record<string, MenuSection> = {
       `${ctx.prefix}antispam on|off — 3 advertencias.`,
       `${ctx.prefix}welcome on|off — Bienvenidas.`,
       `${ctx.prefix}adultmode on|off — Módulo 18+ del grupo.`,
-      ctx.isBotStaff || ctx.isOwner ? `${ctx.prefix}addnxc / subbotgrant / subbotreset / botsticker / kicksticker / broadcast — Herramientas de staff.` : '',
+      ctx.isBotStaff || ctx.isOwner ? `${ctx.prefix}addnxc / subbotgrant / subbotreset / botsticker / kicksticker / reaccionemoji / reaccionsticker / broadcast — Herramientas de staff.` : '',
     ].filter(Boolean).join('\n'),
     buttons: (ctx): InteractiveButton[] => {
       const buttons: InteractiveButton[] = []
