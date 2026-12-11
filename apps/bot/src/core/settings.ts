@@ -3,6 +3,14 @@ import path from 'node:path'
 import { config } from '../config.js'
 import { normalizeLocale, type LocaleCode } from '../i18n/types.js'
 
+export type ReactionMode = 'mixed' | 'emoji' | 'sticker'
+
+const REACTION_MODES: ReactionMode[] = ['mixed', 'emoji', 'sticker']
+
+function normalizeReactionMode(value: unknown): ReactionMode {
+  return typeof value === 'string' && (REACTION_MODES as string[]).includes(value) ? (value as ReactionMode) : 'mixed'
+}
+
 interface RuntimeSettings {
   prefix: string
   adultEnabled: boolean
@@ -12,6 +20,7 @@ interface RuntimeSettings {
   currencyName: string
   language: LocaleCode
   automaticResponsesEnabled: boolean
+  reactionMode: ReactionMode
 }
 
 function normalizeNumber(value: string) {
@@ -29,6 +38,11 @@ export class SettingsStore {
     currencyName: 'Nexora Coins',
     language: 'es',
     automaticResponsesEnabled: true,
+    // Modo de reacciones: 'mixed' (comportamiento actual: 80% sticker,
+    // 20% emoji) hasta que el dueño o un admin del bot active
+    // .reaccionemoji o .reaccionsticker. Un solo valor = los dos modos se
+    // excluyen mutuamente por diseño.
+    reactionMode: 'mixed',
   }
 
   async init() {
@@ -45,6 +59,7 @@ export class SettingsStore {
       if (typeof parsed.currencyName === 'string' && parsed.currencyName.trim()) this.data.currencyName = parsed.currencyName.trim().slice(0, 32)
       this.data.language = normalizeLocale(parsed.language, 'es')
       if (typeof parsed.automaticResponsesEnabled === 'boolean') this.data.automaticResponsesEnabled = parsed.automaticResponsesEnabled
+      this.data.reactionMode = normalizeReactionMode(parsed.reactionMode)
       await this.save()
     } catch {
       await this.save()
@@ -59,6 +74,7 @@ export class SettingsStore {
   get currencyName() { return this.data.currencyName }
   get language() { return this.data.language }
   get automaticResponsesEnabled() { return this.data.automaticResponsesEnabled }
+  get reactionMode() { return this.data.reactionMode }
 
   isBotAdmin(number: string) {
     const normalized = normalizeNumber(number)
@@ -117,6 +133,12 @@ export class SettingsStore {
     this.data.automaticResponsesEnabled = enabled
     await this.save()
     return this.data.automaticResponsesEnabled
+  }
+
+  async setReactionMode(mode: ReactionMode) {
+    this.data.reactionMode = normalizeReactionMode(mode)
+    await this.save()
+    return this.data.reactionMode
   }
 
   async setPrivateCommandsRequireAccess(enabled: boolean) {

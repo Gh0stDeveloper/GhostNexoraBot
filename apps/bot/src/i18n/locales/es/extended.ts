@@ -109,4 +109,20 @@ export const messages: TranslationCatalog = {
   'discord.command.status': 'Estado técnico del runtime Discord. Requiere owner.',
   'discord.command.language': 'Configura idioma personal, del chat o de la plataforma.',
   'discord.command.language.value': 'es, en, inherit o chat/bot seguido del idioma',
+
+  'reactionMode.mode.mixed': 'Mixto (emojis y stickers)',
+  'reactionMode.mode.emoji': 'Solo emojis',
+  'reactionMode.mode.sticker': 'Solo stickers',
+  'reactionMode.emoji.activated': '😊 *REACCIONES SOLO CON EMOJIS ACTIVADAS*\n━━━━━━━━━━━━━━\nA partir de ahora el bot reaccionará solo con emojis.\n\n❌ Las reacciones con stickers quedan *desactivadas*.',
+  'reactionMode.sticker.activated': '🎭 *REACCIONES SOLO CON STICKERS ACTIVADAS*\n━━━━━━━━━━━━━━\nA partir de ahora el bot reaccionará solo con stickers de la biblioteca.\n\n❌ Las reacciones con emojis quedan *desactivadas*.',
+  'reactionMode.sticker.empty': '⚠️ *NO HAY STICKERS EN LA BIBLIOTECA*\n━━━━━━━━━━━━━━\nNo se activó el modo de reacciones con stickers: la biblioteca está vacía.\n\nAñade stickers con *{command}* y vuelve a intentarlo.',
+  'reactionMode.status': '⚙️ *MODO DE REACCIONES*\n━━━━━━━━━━━━━━\nModo actual: *{mode}*\n\n{emojiCommand}: solo emojis.\n{stickerCommand}: solo stickers.\n\nSin activar ninguno, el modo es mixto (emojis y stickers).',
+  'reactionMode.usage': 'Uso: {command} [status]',
+
+  'update.requested': '♻️ *ACTUALIZACIÓN SOLICITADA*\n━━━━━━━━━━━━━━\nGhost Nexora Bot ejecutará el actualizador oficial de la VPS.\nSe actualizarán código, dependencias y build, y el MainBot se reiniciará al finalizar.\n\n⏳ La actualización puede tardar unos minutos. Espera, por favor: te avisaré aquí mismo cuando termine.\n\nJob: *{jobId}*\n\nEl comando no acepta parámetros ni ejecuta instrucciones arbitrarias.',
+  'update.unknown': 'desconocida',
+  'update.notice.completed': '✅ *ACTUALIZACIÓN COMPLETADA*\n━━━━━━━━━━━━━━\nGhost Nexora Bot se actualizó y reinició correctamente.\n\nVersión: *{version}*\nCommit: *{sha}*\n\nYa puedes seguir usando el bot con normalidad.',
+  'update.notice.failed': '❌ *ACTUALIZACIÓN FALLIDA*\n━━━━━━━━━━━━━━\nLa actualización del bot falló en la etapa *{stage}*.\n\n{error}\n\nEl bot sigue con la versión anterior. Revisa el registro de la VPS o vuelve a intentarlo con *.actualizar*.',
+  'update.notice.cancelled': '⚠️ *ACTUALIZACIÓN CANCELADA*\n━━━━━━━━━━━━━━\nLa actualización del bot se canceló en la etapa *{stage}*.\n\nEl bot sigue con la versión anterior.',
+  'update.notice.noDetail': 'Sin detalle adicional.',
 }

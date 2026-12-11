@@ -48,6 +48,7 @@ import { startBrowserProxy } from './services/browser-proxy.js'
 import { executionQueues } from './services/execution-queues.js'
 import { withTraceContext } from './services/trace-context.js'
 import { startOperationalHealthMonitor } from './services/operational-health.js'
+import { deliverPendingUpdateNotice, startUpdateNoticeWatcher } from './services/update-notice.js'
 import { recordGroupedError } from './services/error-groups.js'
 
 installAtomicWalletBridge()
@@ -541,6 +542,9 @@ async function connect() {
       whatsappLastActivityAt = new Date().toISOString()
       recordControlLog('info', 'WhatsApp MainBot connected')
       logger.info({ jid: activeJid, prefix: settings.prefix, generation }, config.botName + ' connected')
+      // Aviso de fin de actualización: sobrevive al reinicio de update.sh
+      // porque vive en dataDir. Se consume una sola vez.
+      void deliverPendingUpdateNotice(socket)
     }
     if (connection === 'close') {
       connected = false
@@ -570,6 +574,7 @@ startTempCleanup()
 startHealthServer()
 startBrowserProxy()
 startAutomationScheduler(() => mainSocket)
+startUpdateNoticeWatcher(() => mainSocket)
 startOperationalHealthMonitor()
 void startTelegramBridge().then((enabled) => {
   if (enabled) logger.info('Telegram bridge started')

@@ -1,6 +1,6 @@
 import type { WAMessage, WASocket } from 'baileys'
 import { config } from '../config.js'
-import { settings } from '../core/settings.js'
+import { settings, type ReactionMode } from '../core/settings.js'
 import { getMessageText } from '../utils/message.js'
 import { maybeSendHumanSticker } from './human-stickers.js'
 import { premiumStickersV18 } from './premium-stickers-v18.js'
@@ -17,6 +17,22 @@ const MATCHED_REACTION_CHANCE = 0.78
 // vez de un emoji. 0.8 = 4 de cada 5 reacciones son sticker. Nunca manda
 // ambas en un mensaje.
 export const STICKER_REACTION_CHANCE = 0.8
+
+// Plan de reacción según el modo global (settings.reactionMode, que ponen
+// .reaccionemoji / .reaccionsticker; 'mixed' es el valor inicial, antes de
+// que se use ninguno de los dos comandos):
+// - mixed: sorteo actual, 80% sticker y 20% emoji, con caída al emoji si
+//   no había sticker o el intento falló (y aviso al dueño por DM).
+// - emoji: nunca se intenta el sticker; siempre emoji.
+// - sticker: siempre se intenta el sticker y NUNCA se cae al emoji: si el
+//   intento falla, se avisa al dueño por DM y esa vez no hay reacción.
+export interface ReactionPlan { stickerChance: number; emojiFallback: boolean }
+
+export function reactionPlan(mode: ReactionMode): ReactionPlan {
+  if (mode === 'emoji') return { stickerChance: 0, emojiFallback: true }
+  if (mode === 'sticker') return { stickerChance: 1, emojiFallback: false }
+  return { stickerChance: STICKER_REACTION_CHANCE, emojiFallback: true }
+}
 
 const reactionRules: Array<{ test: RegExp; emojis: string[] }> = [
   { test: /\b(hola|buenas|buenos dias|buenas tardes|buenas noches)\b/i, emojis: ['👋', '😊', '✨'] },
@@ -43,10 +59,11 @@ async function maybeReactToMessage(socket: WASocket, message: WAMessage, text: s
   const chance = matched ? MATCHED_REACTION_CHANCE : GENERAL_REACTION_CHANCE
   if (Math.random() > chance) return false
   // Solo en grupos: la reacción con sticker va pegada al mensaje y usa la
-  // biblioteca de .botsticker / premium. Si no hay stickers, se cae al
-  // emoji de siempre sin avisar. Si HABÍA sticker y falló, se avisa al
-  // dueño por DM (con throttle) y también se cae al emoji.
-  if (Math.random() <= STICKER_REACTION_CHANCE) {
+  // biblioteca de .botsticker / premium. El modo global decide si se
+  // intenta el sticker y si hay caída al emoji (ver reactionPlan): en modo
+  // 'sticker' un fallo avisa al dueño por DM y NO cae al emoji.
+  const plan = reactionPlan(settings.reactionMode)
+  if (plan.stickerChance > 0 && Math.random() <= plan.stickerChance) {
     const attempt = await maybeSendStickerReaction(socket, message)
     if (attempt.attempted && attempt.ok) return true
     if (attempt.attempted && !attempt.ok) {
@@ -56,6 +73,7 @@ async function maybeReactToMessage(socket: WASocket, message: WAMessage, text: s
         chatId: message.key.remoteJid,
       }).catch(() => undefined)
     }
+    if (!plan.emojiFallback) return false
   }
   const emoji = pickReaction(text)
   await socket.sendMessage(message.key.remoteJid!, { react: { text: emoji, key: message.key } }).catch(() => undefined)
