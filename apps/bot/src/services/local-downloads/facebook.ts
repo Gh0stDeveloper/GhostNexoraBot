@@ -5,7 +5,10 @@
  * - yt-dlp `--merge-output-format mp4`,
  *   `-f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"`
  *   (Facebook suele servir video y audio por separado; se fuerza MP4),
- *   output `%(title)s.%(ext)s`, `--impersonate chrome` (a veces Facebook
+ *   output `%(title).80s-%(id)s.%(ext)s` con `--trim-filenames 200`
+ *   (el título completo superaba los 255 bytes por nombre de archivo y
+ *   yt-dlp fallaba con "File name too long"; el título recortado + ID
+ *   mantiene el nombre legible y corto), `--impersonate chrome` (a veces Facebook
  *   lo exige), `--no-warnings`, cookies opcionales por `--cookies`.
  * - Cookies from the per-network file when present, passed as `--cookies`
  *   (`cookies/facebook/cookies.txt` in the bot; the script took the path
@@ -87,7 +90,8 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<F
       '--impersonate', 'chrome',
       '--merge-output-format', 'mp4',
       '--format', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-      '--output', path.join(tempDir, '%(title)s.%(ext)s'),
+      '--output', path.join(tempDir, '%(title).80s-%(id)s.%(ext)s'),
+      '--trim-filenames', '200',
       '--no-warnings',
       '--quiet',
       url,

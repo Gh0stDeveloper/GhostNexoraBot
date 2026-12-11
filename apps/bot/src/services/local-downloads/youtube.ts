@@ -6,10 +6,15 @@
  *
  * - Video (`downloadVideo`): yt-dlp
  *   `--format bestvideo+bestaudio/best --merge-output-format mp4
- *   --embed-metadata`, output `%(title)s.%(ext)s`.
+ *   --embed-metadata`, output `%(title).80s-%(id)s.%(ext)s` con
+ *   `--trim-filenames 200`.
  * - MP3 (`downloadMp3`): yt-dlp
  *   `--extract-audio --audio-format mp3 --audio-quality 0
- *   --embed-thumbnail --add-metadata`, output `%(title)s.%(ext)s`.
+ *   --embed-thumbnail --add-metadata`, output `%(title).80s-%(id)s.%(ext)s`
+ *   con `--trim-filenames 200`.
+ *   (El título completo como nombre superaba los 255 bytes por nombre de
+ *   archivo y yt-dlp fallaba con "File name too long"; el título
+ *   recortado + ID mantiene el nombre legible y corto.)
  * - Cookies from the per-network file when present, passed as `--cookies`
  *   (`cookies/youtube/cookies.txt` in the bot; the script used
  *   `cookies_youtube.txt` next to itself).
@@ -67,7 +72,7 @@ async function download(
   await ensureTempDir(tempDir)
   const cookieArgs = await cookieArgsFor('youtube')
   const cookiesUsed = cookieArgs.length > 0
-  const output = path.join(tempDir, '%(title)s.%(ext)s')
+  const output = path.join(tempDir, '%(title).80s-%(id)s.%(ext)s')
   // Video: prefer H.264 + AAC (WhatsApp plays AVC in MP4; VP9-in-MP4 from
   // `bestvideo+bestaudio` arrives unplayable, same as Instagram reels —
   // see instagram.ts). `best` (combined H.264 ≤720p) before the plain
@@ -79,6 +84,7 @@ async function download(
       '--format', 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/best/bv*+ba/b',
       '--merge-output-format', 'mp4',
       '--output', output,
+      '--trim-filenames', '200',
       '--embed-metadata',
       '--no-warnings',
       '--quiet',
@@ -91,6 +97,7 @@ async function download(
       '--audio-format', 'mp3',
       '--audio-quality', '0',
       '--output', output,
+      '--trim-filenames', '200',
       '--embed-thumbnail',
       '--add-metadata',
       '--no-warnings',

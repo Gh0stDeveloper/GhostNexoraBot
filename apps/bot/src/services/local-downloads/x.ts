@@ -6,7 +6,9 @@
  * - gallery-dl FIRST, `--filename "{author[name]}_{tweet_id}_{num:02d}.{extension}"`
  *   `--retweets false` (handles tweets and profiles); on failure fall back
  *   to yt-dlp `--format bestvideo+bestaudio/best --merge-output-format mp4`,
- *   output `%(uploader)s_%(id)s.%(ext)s`.
+ *   output `%(uploader).40s_%(id)s.%(ext)s` con `--trim-filenames 200`
+ *   (el nombre visible puede ser largo y multibyte; recortado + ID lo
+ *   mantiene bajo los 255 bytes por nombre de archivo).
  * - Cookies from the per-network file when present, passed as `--cookies`
  *   to both tools (`cookies/x/cookies.txt` in the bot; the script used
  *   `cookies_x.txt` next to itself).
@@ -92,7 +94,8 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<X
         ...cookieArgs,
         '--format', 'bestvideo+bestaudio/best',
         '--merge-output-format', 'mp4',
-        '--output', path.join(tempDir, '%(uploader)s_%(id)s.%(ext)s'),
+        '--output', path.join(tempDir, '%(uploader).40s_%(id)s.%(ext)s'),
+        '--trim-filenames', '200',
         '--no-warnings',
         '--quiet',
         url,
