@@ -6,6 +6,7 @@ import { config } from '../config.js'
 import { settings } from '../core/settings.js'
 import { economy } from './economy.js'
 import { digitsFromJid, downloadMessageMedia, getContextInfo, getMessageText, getSender, unwrapMessage } from '../utils/message.js'
+import { claimGroupMessage } from './message-claims.js'
 
 const db = economy.db
 const root = path.join(config.dataDir, 'global-stickers')
@@ -90,6 +91,11 @@ export async function handleKickSticker(socket: WASocket, message: WAMessage) {
   if (!senderParticipant?.admin && !isBotStaff(staffIdentity)) return false
   const target = metadata.participants.find((item) => [item.id, item.phoneNumber, item.lid].filter(Boolean).includes(targetCandidate)); const targetJid = target?.phoneNumber ?? target?.id ?? targetCandidate
   if (!targetJid || [socket.user?.id, socket.user?.lid].filter(Boolean).includes(targetJid)) return false
+  if (!claimGroupMessage({
+    scope: 'kick-sticker',
+    chatJid: chatId,
+    messageId: message.key.id ?? '',
+  })) return true
   await socket.groupParticipantsUpdate(chatId, [targetJid], 'remove')
   await socket.sendMessage(chatId, { text: `🚫 *EXPULSIÓN POR STICKER*\n━━━━━━━━━━━━━━\n@${targetJid.split('@')[0]} fue expulsado por una acción de moderación.`, mentions: [targetJid] }).catch(() => undefined)
   return true

@@ -13,6 +13,7 @@ import { resolveChatLocale, translate } from '../i18n/index.js'
 import { createLocalizedSocket } from './localized-socket.js'
 import { preloadWhatsAppMedia } from './whatsapp-media.js'
 import { sendRichLinkPreview } from './rich-link-preview.js'
+import { claimGroupMessage, currentClaimOwnerInstance, PARTICIPANT_CLAIM_TTL_MS } from './message-claims.js'
 
 const db = economy.db
 const spamWindows = new Map<string, number[]>()
@@ -49,6 +50,14 @@ function resetWarnings(groupJid: string, userJid: string) {
 
 async function warnOrKick(socket: WASocket, message: WAMessage, kind: 'link' | 'spam', userJid: string) {
   const chatId = message.key.remoteJid!
+  // Reclamo antes de contar la advertencia, borrar o expulsar: las ventanas
+  // de spam son por proceso y ambas instancias pueden llegar al umbral con
+  // los mismos mensajes.
+  if (!claimGroupMessage({
+    scope: 'moderation',
+    chatJid: chatId,
+    messageId: message.key.id ?? '',
+  })) return true
   const locale = resolveChatLocale(chatId)
   const localizedSocket = createLocalizedSocket(socket, locale)
   const t = (key: string, values: Record<string, string | number> = {}) => translate(locale, key, values)
@@ -151,13 +160,36 @@ async function sendPreloadedVideo(
   await socket.sendMessage(chatId, { video, gifPlayback: true, caption, mentions })
 }
 
-export async function handleParticipantUpdateV2(socket: WASocket, update: { id: string; participants: GroupParticipant[]; action: ParticipantAction }, instanceId?: number) {
+export async function handleParticipantUpdateV2(socket: WASocket, update: {
+  id: string
+  participants: GroupParticipant[]
+  action: ParticipantAction
+  author?: string
+  authorPn?: string
+  authorUsername?: string
+}, instanceId?: number) {
   if (!['add', 'remove'].includes(update.action)) return
   const policy = economy.getGroupPolicy(update.id)
   const groupSettings = community.getGroupSettings(update.id)
   if (!groupSettings.botEnabled) return
   if (update.action === 'add' && !policy.welcome) return
   if (update.action === 'remove' && !groupSettings.goodbyeEnabled) return
+  // El evento no trae messageId ni timestamp fiable: la clave se arma con
+  // grupo + acción + autor + participantes ordenados y el TTL es corto,
+  // para no suprimir una salida/reingreso legítimo posterior.
+  const participantKey = update.participants
+    .map((participant) => participantJid(participant) || participant.id || participant.phoneNumber || participant.lid || '')
+    .filter(Boolean)
+    .sort()
+    .join(',')
+  const authorKey = update.authorPn || update.author || update.authorUsername || ''
+  if (!claimGroupMessage({
+    scope: 'group-participants',
+    chatJid: update.id,
+    messageId: `${update.action}:${authorKey}:${participantKey}`,
+    ownerInstance: currentClaimOwnerInstance(instanceId),
+    ttlMs: PARTICIPANT_CLAIM_TTL_MS,
+  })) return
   const locale = resolveChatLocale(update.id)
   const localizedSocket = createLocalizedSocket(socket, locale)
   const t = (key: string, values: Record<string, string | number> = {}) => translate(locale, key, values)

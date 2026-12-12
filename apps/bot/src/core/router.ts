@@ -22,6 +22,7 @@ import { sharedNeutralCommands } from '../commands/shared-neutral.js'
 import { executionLaneForCommand, executionQueues } from '../services/execution-queues.js'
 import { currentCorrelationId, withTraceContext } from '../services/trace-context.js'
 import { recordGroupedError } from '../services/error-groups.js'
+import { claimGroupMessage, currentClaimOwnerInstance } from '../services/message-claims.js'
 
 function normalizeJid(value?: string | null) {
   if (!value) return ''
@@ -241,7 +242,6 @@ export class CommandRouter {
 
     let requestContext: RequestContext | undefined
     try {
-      await react('⚡').catch(() => undefined)
       const filtersStarted = performance.now()
       let filtersRecorded = false
       const finishFilters = () => {
@@ -346,6 +346,25 @@ export class CommandRouter {
         }
       }
       finishFilters()
+
+      // Dedupe entre instancias que comparten grupo (bot principal y
+      // sub-bots): el reclamo va DESPUÉS de todos los filtros de esta
+      // instancia —comando existente, grupo habilitado, owner/staff,
+      // groupOnly, admins, runtime/cooldown y categoría— para que una
+      // instancia que no puede ejecutar no bloquee a la que sí puede; y
+      // ANTES de la reacción, el cooldown y el contexto. Solo grupos: en
+      // privado cada cuenta es una conversación distinta. El perdedor
+      // devuelve handled en silencio, sin caer a chat libre/automático.
+      if (isGroup && !claimGroupMessage({
+        scope: 'command',
+        chatJid: chatId,
+        messageId: message.key.id ?? normalizedMessage.messageId,
+        ownerInstance: currentClaimOwnerInstance(this.options.instanceId),
+      })) {
+        return true
+      }
+
+      await react('⚡').catch(() => undefined)
 
       requestContext = createRequestContext({
         platform: 'whatsapp',

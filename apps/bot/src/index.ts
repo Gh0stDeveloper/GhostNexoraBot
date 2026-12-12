@@ -50,6 +50,7 @@ import { withTraceContext } from './services/trace-context.js'
 import { startOperationalHealthMonitor } from './services/operational-health.js'
 import { deliverPendingUpdateNotice, startUpdateNoticeWatcher } from './services/update-notice.js'
 import { recordGroupedError } from './services/error-groups.js'
+import { claimGroupMessage } from './services/message-claims.js'
 
 installAtomicWalletBridge()
 
@@ -328,6 +329,12 @@ async function routeMessage(
     const state = llmFreeChat.getState()
     if (state.requireMention && chatId.endsWith('@g.us')) {
       // No responder audios de grupo sin mención cuando esa política está activa.
+    } else if (!claimGroupMessage({
+      scope: 'automatic-response',
+      chatJid: chatId,
+      messageId: message.key.id ?? '',
+    })) {
+      return
     } else {
       await executionQueues.run(queueScope, async () => {
         const stopTyping = startTypingIndicator(transport, chatId)
@@ -361,6 +368,11 @@ async function routeMessage(
     config.ollamaEnabled &&
     llmFreeChat.shouldHandle({ chatId, text, prefix: settings.prefix, message, socket })
   ) {
+    if (!claimGroupMessage({
+      scope: 'automatic-response',
+      chatJid: chatId,
+      messageId: message.key.id ?? '',
+    })) return
     await executionQueues.run(queueScope, async () => {
       const stopTyping = startTypingIndicator(transport, chatId)
       try {
@@ -390,6 +402,11 @@ async function routeMessage(
     autoChat.isEnabled(chatId) &&
     autoChat.canRespond(chatId)
   ) {
+    if (!claimGroupMessage({
+      scope: 'automatic-response',
+      chatJid: chatId,
+      messageId: message.key.id ?? '',
+    })) return
     await executionQueues.run(queueScope, async () => {
       const stopTyping = startTypingIndicator(transport, chatId)
       try {
