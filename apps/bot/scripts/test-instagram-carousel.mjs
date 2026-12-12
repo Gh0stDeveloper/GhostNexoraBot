@@ -56,6 +56,13 @@ function sjsHtml(media) {
   return `<html><head><script type="application/json" nonce="f8mLmN6z" data-content-len="1" data-sjs>${JSON.stringify(payload)}</script></head></html>`
 }
 
+// El otro formato de dump: con curl_cffi (impersonación) yt-dlp llama la
+// API GraphQL y el dump es JSON puro, sin etiquetas SJS (caso del VPS,
+// probado en vivo 2026-12-11: el parser solo-SJS devolvía [] ahí).
+function graphqlDump(media) {
+  return JSON.stringify({ data: { xig_polaris_media: media } })
+}
+
 test('parser: extrae las 10 imágenes del carrusel en orden', () => {
   const urls = Array.from({ length: 10 }, (_, i) => [`https://scontent.example/i${i}.webp`])
   const found = extractCarouselImageUrls(sjsHtml(mediaWithChildren(urls)))
@@ -118,6 +125,18 @@ test('parser: deduplica URLs repetidas', () => {
   assert.deepEqual(extractCarouselImageUrls(sjsHtml(media)), ['https://scontent.example/same.webp'])
 })
 
+test('parser: dump GraphQL en JSON puro (sin SJS) extrae las 10 imágenes', () => {
+  const urls = Array.from({ length: 10 }, (_, i) => [`https://scontent.example/g${i}.webp`])
+  const found = extractCarouselImageUrls(graphqlDump(mediaWithChildren(urls)))
+  assert.equal(found.length, 10)
+  assert.deepEqual(found, urls.map(([u]) => u))
+})
+
+test('parser: JSON puro sin xig_polaris_media devuelve []', () => {
+  assert.deepEqual(extractCarouselImageUrls(JSON.stringify({ data: { otra: 'cosa' } })), [])
+  assert.deepEqual(extractCarouselImageUrls('{"esto no cierra'), [])
+})
+
 // ---------------------------------------------------------------------------
 // Clasificador: el fallo de carrusel ya no muestra el traceback crudo
 // ---------------------------------------------------------------------------
@@ -147,6 +166,18 @@ test('clasificador: "No video formats found" también va en claro', () => {
   assert.doesNotMatch(classified.message, /Command failed/)
 })
 
+test('clasificador: el diagnóstico del carrusel va al detalle, no al usuario', () => {
+  const combined = new Error(
+    'Instagram: gallery-dl falló (Command failed with exit code 1: gallery-dl — JSONDecodeError) y el reintento con yt-dlp también (Command failed with exit code 1: yt-dlp — ERROR: [Instagram] DgpvE8tEd7c: No video formats found!). Carrusel: Instagram: no se encontraron imágenes del carrusel en la página del post. Diagnóstico: yt-dlp exit=1 stderr="ERROR: [Instagram] DgpvE8tEd7c: No video formats found!"; dumps: DgpvE8tEd7c.dump 336123B sjs=0 json=sí xig=sí urls=0',
+  )
+  const classified = classifyDownloadError(combined, 'instagram', true)
+  assert.match(classified.message, /carrusel/i)
+  assert.doesNotMatch(classified.message, /Diagnóstico/)
+  assert.doesNotMatch(classified.message, /\.dump/)
+  assert.match(classified.detail, /Diagnóstico: yt-dlp exit=1/)
+  assert.match(classified.detail, /\.dump 336123B sjs=0 json=sí xig=sí urls=0/)
+})
+
 test('clasificador: un fallo de login sin cookies sigue pidiendo las cookies', () => {
   const classified = classifyDownloadError(new Error('Login required'), 'instagram', false)
   assert.match(classified.message, /Faltan las cookies de Instagram/)
@@ -158,6 +189,7 @@ test('clasificador: un fallo de login sin cookies sigue pidiendo las cookies', (
 
 const fakesDir = mkdtempSync(join(tmpdir(), 'instagram-carousel-fakes-'))
 const fixturePath = join(fakesDir, 'fixture.html')
+const fixture2Path = join(fakesDir, 'fixture2.dump')
 
 function writeFake(name, body) {
   const file = join(fakesDir, name)
@@ -186,6 +218,9 @@ case "$last" in
   *DgpvE8tEd7c*)
     if [ "$write_pages" = "1" ]; then
       cat "$FIXTURE_PATH" > "$PWD/DgpvE8tEd7c_https_-_www.instagram.com_p_DgpvE8tEd7c.dump"
+      if [ -n "$FIXTURE2_PATH" ]; then
+        cat "$FIXTURE2_PATH" > "$PWD/segundo.dump"
+      fi
     fi
     echo "ERROR: [Instagram] DgpvE8tEd7c: No video formats found!" >&2
     exit 1
@@ -245,13 +280,41 @@ test('downloadFromUrl: un video sigue por yt-dlp sin tocar el fallback', async (
   assert.equal(result.files[0].kind, 'video')
 })
 
-test('downloadCarouselImages directo: sin datos lanza en claro', async () => {
+test('downloadCarouselImages directo: mezcla dump SJS + dump GraphQL con dedupe', async () => {
+  // Primer dump (página HTML/SJS): imágenes 0-4. Segundo dump (GraphQL
+  // JSON puro): imágenes 5-9 más una repetida de la 0. Entre los dos
+  // deben salir las 10, sin duplicar.
+  writeFileSync(fixturePath, sjsHtml(mediaWithChildren(carouselUrls.slice(0, 5))))
+  writeFileSync(
+    fixture2Path,
+    graphqlDump(mediaWithChildren([...carouselUrls.slice(5), carouselUrls[0]])),
+  )
+  process.env.FIXTURE2_PATH = fixture2Path
+  try {
+    const tempDir = mkdtempSync(join(tmpdir(), 'instagram-carousel-mix-'))
+    const files = await downloadCarouselImages('https://www.instagram.com/p/DgpvE8tEd7c/', tempDir)
+    assert.equal(files.length, 10)
+    assert.ok(!readdirSync(tempDir).some((name) => name.endsWith('.dump')))
+  } finally {
+    delete process.env.FIXTURE2_PATH
+  }
+})
+
+test('downloadCarouselImages directo: sin datos lanza en claro con diagnóstico', async () => {
   // Fixture vacía: el dump no trae carrusel.
   writeFileSync(fixturePath, '<html><body>sin json</body></html>')
   const tempDir = mkdtempSync(join(tmpdir(), 'instagram-carousel-nodata-'))
   await assert.rejects(
     downloadCarouselImages('https://www.instagram.com/p/DgpvE8tEd7c/', tempDir),
-    /no se encontraron imágenes del carrusel/i,
+    (error) => {
+      assert.match(error.message, /no se encontraron imágenes del carrusel/i)
+      // El diagnóstico dice el paso que murió: salida de yt-dlp e
+      // inventario de dumps con tamaño y resultado del parseo.
+      assert.match(error.message, /Diagnóstico: yt-dlp exit=1/)
+      assert.match(error.message, /No video formats found/)
+      assert.match(error.message, /\.dump \d+B sjs=0 json=no xig=no urls=0/)
+      return true
+    },
   )
 })
 

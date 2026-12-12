@@ -17,11 +17,13 @@
  *   `--filename "{post_id}_{num:02d}.{extension}"`, and on gallery-dl
  *   failure retry with yt-dlp; unknown type -> yt-dlp.
  * - Tercer intento (bot, no está en el script): si gallery-dl Y yt-dlp
- *   fallan en un post/story, `instagram-carousel.ts` trae la página del
- *   post sin cookies y saca las fotos del JSON SJS — yt-dlp no baja
- *   imágenes de carrusel ("No video formats found!") y gallery-dl exige
- *   sesión válida. La música del carrusel no sale por esta vía
- *   (`seo_original_audio` es null en los datos). La ruta de video no cambia.
+ *   fallan en un post/story, `instagram-carousel.ts` trae el dump del
+ *   post sin cookies y saca las fotos del JSON (scripts SJS de la página
+ *   HTML o respuesta GraphQL en JSON puro, según haya curl_cffi) —
+ *   yt-dlp no baja imágenes de carrusel ("No video formats found!") y
+ *   gallery-dl exige sesión válida. La música del carrusel no sale por
+ *   esta vía (`seo_original_audio` es null en los datos). La ruta de
+ *   video no cambia.
  * - Conversión REAL a MP4 reproducible en WhatsApp (2026-12-09):
  *   el remux de yt-dlp solo cambia el contenedor, así que un video VP9
  *   bajado en la VPS queda como VP9-in-MP4 y WhatsApp no lo reproduce.
@@ -137,12 +139,22 @@ async function downloadPostOrStory(
     } catch (ytDlpError) {
       // Tercer intento: carrusel de imágenes. yt-dlp solo maneja video
       // ("No video formats found!") y gallery-dl necesita sesión válida;
-      // el fallback saca las fotos de la página del post sin sesión.
-      const carouselFiles = await downloadCarouselImages(url, tempDir).catch(() => [] as string[])
+      // el fallback saca las fotos del dump sin sesión (página HTML con
+      // SJS o respuesta GraphQL en JSON puro, según haya curl_cffi).
+      let carouselFiles: string[] = []
+      let carouselError: unknown
+      try {
+        carouselFiles = await downloadCarouselImages(url, tempDir)
+      } catch (error) {
+        carouselError = error
+      }
       if (carouselFiles.length) {
         return { fallbackUsed: true, provider: 'gallery-dl→yt-dlp→carousel-images' }
       }
-      throw new Error(`Instagram: gallery-dl falló (${galleryError}) y el reintento con yt-dlp también (${compactError(ytDlpError)}).`)
+      // El diagnóstico del carrusel viaja en el error: el clasificador
+      // muestra al usuario el mensaje claro de siempre y conserva este
+      // detalle en `DownloadFailureError.detail` para el log.
+      throw new Error(`Instagram: gallery-dl falló (${galleryError}) y el reintento con yt-dlp también (${compactError(ytDlpError)}). Carrusel: ${compactError(carouselError, 900)}`)
     }
     return { fallbackUsed: true }
   }
