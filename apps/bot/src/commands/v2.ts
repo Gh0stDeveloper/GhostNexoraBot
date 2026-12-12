@@ -622,8 +622,6 @@ export const v2Commands: BotCommand[] = [
   { name: 'shop', aliases: ['store', 'tienda'], category: 'economy', description: 'Tienda de accesos, subbots y mineros.', handler: shopCommand },
   { name: 'buy', aliases: ['comprar'], category: 'economy', description: 'Compra un producto de Nexora Store.', handler: buyCommand },
   { name: 'yts', aliases: ['ytsearch', 'buscarvideo'], category: 'downloads', description: 'Único comando de búsqueda en YouTube.', handler: ytsCommand },
-  { name: 'ytmp3', aliases: ['yta', 'ytaudio'], category: 'downloads', description: 'Descarga audio de un enlace YouTube mediante API Lempi.', handler: (ctx) => sendYoutube(ctx, 'audio', ctx.args[0] ?? '') },
-  { name: 'ytmp4', aliases: ['ytv', 'ytvideo'], category: 'downloads', description: 'Descarga video de un enlace YouTube mediante API Lempi.', handler: (ctx) => sendYoutube(ctx, 'video', ctx.args[0] ?? '', Number(ctx.args[1] ?? 720)) },
   { name: 'play', aliases: ['playaudio'], category: 'downloads', description: 'Descarga audio; solo acepta enlace YouTube.', handler: (ctx) => sendYoutube(ctx, 'audio', ctx.args[0] ?? '') },
   { name: 'playvideo', aliases: ['playvid'], category: 'downloads', description: 'Descarga video; solo acepta enlace YouTube.', handler: (ctx) => sendYoutube(ctx, 'video', ctx.args[0] ?? '', 720) },
   { name: 'facebook', aliases: ['fb'], category: 'downloads', description: 'Descarga video de Facebook con respaldo Lempi.', handler: facebookCommand },
