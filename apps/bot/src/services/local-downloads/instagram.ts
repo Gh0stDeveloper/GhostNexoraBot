@@ -16,6 +16,12 @@
  * - `/stories/` = story, `/p/` = post -> gallery-dl
  *   `--filename "{post_id}_{num:02d}.{extension}"`, and on gallery-dl
  *   failure retry with yt-dlp; unknown type -> yt-dlp.
+ * - Tercer intento (bot, no está en el script): si gallery-dl Y yt-dlp
+ *   fallan en un post/story, `instagram-carousel.ts` trae la página del
+ *   post sin cookies y saca las fotos del JSON SJS — yt-dlp no baja
+ *   imágenes de carrusel ("No video formats found!") y gallery-dl exige
+ *   sesión válida. La música del carrusel no sale por esta vía
+ *   (`seo_original_audio` es null en los datos). La ruta de video no cambia.
  * - Conversión REAL a MP4 reproducible en WhatsApp (2026-12-09):
  *   el remux de yt-dlp solo cambia el contenedor, así que un video VP9
  *   bajado en la VPS queda como VP9-in-MP4 y WhatsApp no lo reproduce.
@@ -46,6 +52,7 @@
 import path from 'node:path'
 import { rename, rm } from 'node:fs/promises'
 import { cookieArgsFor } from './cookies.js'
+import { downloadCarouselImages } from './instagram-carousel.js'
 import {
   classifyDownloadError,
   compactError,
@@ -114,7 +121,7 @@ async function downloadPostOrStory(
   baseName: string,
   tempDir: string,
   cookieArgs: string[],
-): Promise<{ fallbackUsed: boolean }> {
+): Promise<{ fallbackUsed: boolean; provider?: string }> {
   try {
     await runTrackedTool('gallery-dl', `gallery-dl instagram ${type}`, [
       ...cookieArgs,
@@ -125,9 +132,18 @@ async function downloadPostOrStory(
     return { fallbackUsed: false }
   } catch (error) {
     const galleryError = compactError(error)
-    await downloadWithYtDlp(url, baseName, tempDir, cookieArgs).catch((ytDlpError: unknown) => {
+    try {
+      await downloadWithYtDlp(url, baseName, tempDir, cookieArgs)
+    } catch (ytDlpError) {
+      // Tercer intento: carrusel de imágenes. yt-dlp solo maneja video
+      // ("No video formats found!") y gallery-dl necesita sesión válida;
+      // el fallback saca las fotos de la página del post sin sesión.
+      const carouselFiles = await downloadCarouselImages(url, tempDir).catch(() => [] as string[])
+      if (carouselFiles.length) {
+        return { fallbackUsed: true, provider: 'gallery-dl→yt-dlp→carousel-images' }
+      }
       throw new Error(`Instagram: gallery-dl falló (${galleryError}) y el reintento con yt-dlp también (${compactError(ytDlpError)}).`)
-    })
+    }
     return { fallbackUsed: true }
   }
 }
@@ -209,10 +225,13 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
   const cookiesUsed = cookieArgs.length > 0
   try {
     let fallbackUsed = false
+    let provider: string | undefined
     if (type === 'video' || type === 'unknown') {
       await downloadWithYtDlp(url, baseName, tempDir, cookieArgs)
     } else {
-      fallbackUsed = (await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)).fallbackUsed
+      const postResult = await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)
+      fallbackUsed = postResult.fallbackUsed
+      provider = postResult.provider
     }
 
     let files = await listProducedFiles(tempDir, url)
@@ -229,7 +248,7 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
     return {
       files,
       sourceUrl: url,
-      provider: fallbackUsed ? 'gallery-dl→yt-dlp' : type === 'video' || type === 'unknown' ? 'yt-dlp' : 'gallery-dl',
+      provider: provider ?? (fallbackUsed ? 'gallery-dl→yt-dlp' : type === 'video' || type === 'unknown' ? 'yt-dlp' : 'gallery-dl'),
       cookiesUsed,
       type,
       fallbackUsed,

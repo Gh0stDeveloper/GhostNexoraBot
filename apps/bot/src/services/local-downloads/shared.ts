@@ -107,7 +107,7 @@ export async function runTrackedTool(
   tool: TrackedTool,
   label: string,
   args: string[],
-  options: { timeout: number; maxBuffer?: number } = { timeout: 20 * 60_000 },
+  options: { timeout?: number; maxBuffer?: number; cwd?: string } = { timeout: 20 * 60_000 },
 ): Promise<{ stdout: string; stderr: string }> {
   const job = createOpsJob({
     type: tool === 'yt-dlp' ? 'yt-dlp' : 'download',
@@ -119,8 +119,9 @@ export async function runTrackedTool(
   job.start('process_started')
   let cancelled = false
   const child = execa(tool, args, {
-    timeout: options.timeout,
+    timeout: options.timeout ?? 20 * 60_000,
     ...(options.maxBuffer ? { maxBuffer: options.maxBuffer } : {}),
+    ...(options.cwd ? { cwd: options.cwd } : {}),
   })
   job.setCancelHandler(() => {
     cancelled = true
@@ -311,6 +312,19 @@ const UNAVAILABLE_PATTERNS = [
 // gallery-dl salida 4 + yt-dlp salida 1).
 const COMBINED_FALLBACK_PATTERN = /gallery-dl falló .* reintento con yt-dlp también/i
 
+// Carrusel de Instagram: gallery-dl/yt-dlp devuelven HTML en vez de JSON
+// (JSONDecodeError / Failed to parse JSON) o yt-dlp no encuentra formatos
+// de video ("No video formats found") porque el post es un carrusel de
+// imágenes, no un video (caso real .ig DgpvE8tEd7c, 2026-12-11). Esos
+// textos son el traceback crudo de las herramientas: el usuario no debe
+// verlos; la causa va en claro y sin el detalle pegado al mensaje (el
+// detalle técnico se conserva en `DownloadFailureError.detail` para el log).
+const CAROUSEL_PATTERNS = [
+  /jsondecodeerror/i,
+  /failed to parse json/i,
+  /no video formats found/i,
+]
+
 // Errores que ya son claros para el usuario: no se reescriben.
 const ALREADY_CLEAR_PATTERN = /^(El archivo supera el límite configurado|Indica un enlace|La URL no pertenece|URL .* inválida|Solo se permiten URLs)/i
 
@@ -378,6 +392,19 @@ export function classifyDownloadError(error: unknown, network: CookieNetwork, co
       'blocked',
       network,
       `La descarga fue bloqueada por ${label} (demasiadas peticiones). Espera unos minutos o sube cookies con .cookies ${network}.`,
+      detail,
+    )
+  }
+  if (CAROUSEL_PATTERNS.some((pattern) => pattern.test(haystack))) {
+    // Sin el detalle crudo en el mensaje: el usuario vería el traceback
+    // de las herramientas ("Command failed with exit code 1: gallery-dl —
+    // JSONDecodeError..."). El detalle queda en `detail` para el log.
+    return new DownloadFailureError(
+      'unknown',
+      network,
+      network === 'instagram'
+        ? 'No se pudo descargar esa publicación de Instagram. Parece un carrusel de imágenes y no se pudieron extraer sus fotos. Inténtalo de nuevo en un momento o sube cookies nuevas con .cookies instagram.'
+        : `No se pudo descargar esa publicación de ${label}: no se pudieron extraer sus datos. Inténtalo de nuevo en un momento.`,
       detail,
     )
   }
