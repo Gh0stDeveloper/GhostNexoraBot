@@ -325,6 +325,17 @@ const CAROUSEL_PATTERNS = [
   /no video formats found/i,
 ]
 
+// YouTube no entregó ningún player response (todos los clientes fueron
+// rechazados) o la sesión guardada ya no sirve. Es un rechazo de
+// sesión/verificación, no un error que el usuario pueda interpretar desde
+// el traceback de yt-dlp: mensaje en claro y detalle solo para el log.
+const YOUTUBE_PLAYER_PATTERNS = [
+  /failed to extract any player response/i,
+  /all player responses are invalid/i,
+  /cookies are no longer valid/i,
+  /po token/i,
+]
+
 // Errores que ya son claros para el usuario: no se reescriben.
 const ALREADY_CLEAR_PATTERN = /^(El archivo supera el límite configurado|Indica un enlace|La URL no pertenece|URL .* inválida|Solo se permiten URLs)/i
 
@@ -371,6 +382,18 @@ export function classifyDownloadError(error: unknown, network: CookieNetwork, co
   const isAuth = AUTH_PATTERNS.some((pattern) => pattern.test(haystack))
   const isRate = RATE_PATTERNS.some((pattern) => pattern.test(haystack))
   const isCombinedFallback = COMBINED_FALLBACK_PATTERN.test(message)
+  if (network === 'youtube' && YOUTUBE_PLAYER_PATTERNS.some((pattern) => pattern.test(haystack))) {
+    return new DownloadFailureError(
+      cookiesUsed ? 'blocked' : 'missing-cookies',
+      network,
+      cookiesUsed
+        ? 'La descarga fue bloqueada por YouTube (rechazó la sesión o la verificación del reproductor). Prueba con cookies nuevas con .cookies youtube.'
+        : 'Faltan las cookies de YouTube. Súbelas con .cookies youtube y vuelve a intentarlo.',
+      // Tope mayor: el detalle puede traer varios intentos (con/sin
+      // cookies, con/sin EJS) y el log necesita verlos todos.
+      compactError(message, 2000),
+    )
+  }
   if (isAuth || (isCombinedFallback && !cookiesUsed)) {
     if (!cookiesUsed) {
       return failure(
