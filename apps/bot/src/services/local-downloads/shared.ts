@@ -398,14 +398,17 @@ export function classifyDownloadError(error: unknown, network: CookieNetwork, co
   if (CAROUSEL_PATTERNS.some((pattern) => pattern.test(haystack))) {
     // Sin el detalle crudo en el mensaje: el usuario vería el traceback
     // de las herramientas ("Command failed with exit code 1: gallery-dl —
-    // JSONDecodeError..."). El detalle queda en `detail` para el log.
+    // JSONDecodeError..."). El detalle queda en `detail` para el log, con
+    // un tope mayor que el genérico para que el diagnóstico del fallback
+    // de carrusel (salida de yt-dlp, inventario de dumps, parseo) no se
+    // corte a la mitad.
     return new DownloadFailureError(
       'unknown',
       network,
       network === 'instagram'
         ? 'No se pudo descargar esa publicación de Instagram. Parece un carrusel de imágenes y no se pudieron extraer sus fotos. Inténtalo de nuevo en un momento o sube cookies nuevas con .cookies instagram.'
         : `No se pudo descargar esa publicación de ${label}: no se pudieron extraer sus datos. Inténtalo de nuevo en un momento.`,
-      detail,
+      compactError(message, 2000),
     )
   }
   return new DownloadFailureError('unknown', network, `No se pudo descargar: ${detail}`, detail)
