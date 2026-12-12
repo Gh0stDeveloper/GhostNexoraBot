@@ -2,6 +2,7 @@ import type { proto, WAMessage, WASocket } from 'baileys'
 import { downloadContentFromMessage } from 'baileys'
 import { economy } from './economy.js'
 import { logger } from '../utils/logger.js'
+import { claimGroupMessage } from './message-claims.js'
 
 const db = economy.db
 const now = () => Date.now()
@@ -164,6 +165,14 @@ export async function handleAntiViewOnce(socket: WASocket, message: WAMessage): 
   // isViewOnceMessage lo ignora cuando vuelve como mensaje propio.
   if (!groupControlsV9.get(chatId).antiViewOnce) return false
   if (!isViewOnceMessage(message)) return false
+
+  // Solo reclama la instancia que tiene la función activa en este grupo;
+  // la otra consume el mensaje en silencio y no republica ni avisa.
+  if (!claimGroupMessage({
+    scope: 'anti-view-once',
+    chatJid: chatId,
+    messageId: message.key.id ?? '',
+  })) return true
 
   const media = extractViewOnceMedia(message)
   if (!media) {

@@ -7,6 +7,7 @@ import { premiumStickersV18 } from './premium-stickers-v18.js'
 import { HUMAN_RULES, pickHumanReply } from './human-responses-v8.js'
 import { maybeSendStickerReaction } from './sticker-reaction.js'
 import { mainOwnerJid, reportStickerReactionFailure } from './sticker-reaction-alerts.js'
+import { claimGroupMessage } from './message-claims.js'
 
 const REPLY_CHANCE = 0.20
 const DIRECT_REPLY_CHANCE = 0.55
@@ -89,6 +90,15 @@ async function maybeConfiguredSticker(socket: WASocket, message: WAMessage) {
 
 export async function maybeHumanInteraction(socket: WASocket, message: WAMessage, opts?: { ownerJid?: string }) {
   if (!config.autoReact || message.key.fromMe || !message.key.remoteJid) return false
+  // Una sola oportunidad de respuesta automática por mensaje de grupo entre
+  // todas las instancias: comparte ámbito con el chat libre/automático del
+  // bot principal. Si la ganadora decide no reaccionar por azar, la otra
+  // tampoco actúa sobre ese mensaje.
+  if (!claimGroupMessage({
+    scope: 'automatic-response',
+    chatJid: message.key.remoteJid,
+    messageId: message.key.id ?? '',
+  })) return false
   const text = getMessageText(message).trim()
   if (!text || text.startsWith(config.defaultPrefix)) return maybeConfiguredSticker(socket, message)
 
