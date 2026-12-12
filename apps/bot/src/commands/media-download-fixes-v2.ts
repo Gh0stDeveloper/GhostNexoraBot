@@ -108,7 +108,45 @@ async function sendDownloadedMedia(ctx: LegacyCompatibleCommandContext, result: 
   }, quoted ? { quoted: ctx.message } : undefined)
 }
 
-async function sendPinterestAlbum(ctx: LegacyCompatibleCommandContext, files: LempiDownloadedMedia[], totalFound: number) {
+type AlbumImageFile = { filePath: string; size: number }
+
+// Tope de imágenes por álbum de WhatsApp (el cliente oficial agrupa hasta
+// 30 medios por envío en lote). Pinterest manda 12 y un carrusel de
+// Instagram trae ~20 como máximo, así que el corte es solo defensivo: si
+// alguna ruta devuelve más, se parte en álbumes sucesivos en vez de soltar
+// imágenes sueltas una por una (riesgo de que parezca spam).
+const MAX_ALBUM_IMAGES = 30
+
+// Envía 2+ imágenes como álbum(es) de WhatsApp: primero el mensaje padre
+// `{ album: { expectedImageCount } }` y después cada imagen con
+// `albumParentKey` apuntando al padre, para que WhatsApp las agrupe en un
+// solo álbum. Caption y quoted solo en la primera imagen del primer álbum.
+async function sendImageAlbum(
+  ctx: LegacyCompatibleCommandContext,
+  files: AlbumImageFile[],
+  caption: string,
+  albumError: string,
+) {
+  // Reparto parejo entre álbumes para que nunca sobre una imagen suelta
+  // (31 imágenes -> 16 + 15, no 30 + 1).
+  const albumCount = Math.ceil(files.length / MAX_ALBUM_IMAGES)
+  const chunkSize = Math.ceil(files.length / albumCount)
+  for (let start = 0; start < files.length; start += chunkSize) {
+    const chunk = files.slice(start, start + chunkSize)
+    const parent = await ctx.socket.sendMessage(ctx.chatId, {
+      album: { expectedImageCount: chunk.length },
+    })
+    if (!parent?.key) throw new Error(albumError)
+
+    await Promise.all(chunk.map((file, index) => ctx.socket.sendMessage(ctx.chatId, {
+      image: { url: file.filePath },
+      caption: start === 0 && index === 0 ? caption : undefined,
+      albumParentKey: parent.key,
+    }, { quoted: start === 0 && index === 0 ? ctx.message : undefined })))
+  }
+}
+
+export async function sendPinterestAlbum(ctx: LegacyCompatibleCommandContext, files: LempiDownloadedMedia[], totalFound: number) {
   if (!files.length) throw new Error('No se pudo descargar ninguna imagen de Pinterest.')
 
   if (files.length === 1) {
@@ -119,18 +157,36 @@ async function sendPinterestAlbum(ctx: LegacyCompatibleCommandContext, files: Le
     return
   }
 
-  const parent = await ctx.socket.sendMessage(ctx.chatId, {
-    album: { expectedImageCount: files.length },
-  })
-  if (!parent?.key) throw new Error('No se pudo crear el álbum de Pinterest.')
+  await sendImageAlbum(
+    ctx,
+    files,
+    `📥 *PINTEREST*\n━━━━━━━━━━━━━━\n🖼️ Resultados: *${totalFound}*\n📤 Enviadas: *${files.length}*\n👻 Ghost Nexora Bot`,
+    'No se pudo crear el álbum de Pinterest.',
+  )
+}
 
-  await Promise.all(files.map((file, index) => ctx.socket.sendMessage(ctx.chatId, {
-    image: { url: file.filePath },
-    caption: index === 0
-      ? `📥 *PINTEREST*\n━━━━━━━━━━━━━━\n🖼️ Resultados: *${totalFound}*\n📤 Enviadas: *${files.length}*\n👻 Ghost Nexora Bot`
-      : undefined,
-    albumParentKey: parent.key,
-  }, { quoted: index === 0 ? ctx.message : undefined })))
+// Envío de una publicación de Instagram ya descargada. Con 2+ imágenes
+// (carrusel/galería, también .igimg) van en UN álbum de WhatsApp, como
+// Pinterest, en vez de una por una (parece spam). Una sola imagen, videos
+// y audios se envían como siempre; en carruseles mixtos el álbum lleva
+// solo las imágenes y los videos/audios van sueltos después.
+export async function sendInstagramMedia(ctx: LegacyCompatibleCommandContext, files: LocalDownloadedFile[]) {
+  const images = files.filter((file) => file.kind === 'image')
+  if (images.length < 2) {
+    for (const [index, file] of files.entries()) await sendDownloadedMedia(ctx, file, 'INSTAGRAM', index === 0)
+    return
+  }
+
+  const totalSize = images.reduce((total, file) => total + file.size, 0)
+  await sendImageAlbum(
+    ctx,
+    images,
+    ctx.t('instagram.albumCaption', { count: images.length, size: formatBytes(totalSize) }),
+    'No se pudo crear el álbum de Instagram.',
+  )
+  for (const file of files) {
+    if (file.kind !== 'image') await sendDownloadedMedia(ctx, file, 'INSTAGRAM', false)
+  }
 }
 
 async function runPinterest(ctx: LegacyCompatibleCommandContext) {
@@ -181,7 +237,7 @@ async function runInstagramDownload(ctx: LegacyCompatibleCommandContext, source:
       files = files.filter((file) => file.kind === 'image')
       if (!files.length) throw new Error('No encontré imágenes en esa publicación de Instagram.')
     }
-    for (const [index, file] of files.entries()) await sendDownloadedMedia(ctx, file, 'INSTAGRAM', index === 0)
+    await sendInstagramMedia(ctx, files)
     recordSubbotDownload(ctx.instanceId, files.reduce((total, file) => total + file.size, 0))
   } finally {
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
