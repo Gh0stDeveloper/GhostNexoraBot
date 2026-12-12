@@ -125,4 +125,6 @@ export const messages: TranslationCatalog = {
   'update.notice.failed': '❌ *UPDATE FAILED*\n━━━━━━━━━━━━━━\nThe bot update failed at stage *{stage}*.\n\n{error}\n\nThe bot is still on the previous version. Check the VPS log or try again with *.actualizar*.',
   'update.notice.cancelled': '⚠️ *UPDATE CANCELLED*\n━━━━━━━━━━━━━━\nThe bot update was cancelled at stage *{stage}*.\n\nThe bot is still on the previous version.',
   'update.notice.noDetail': 'No further detail.',
+
+  'instagram.albumCaption': '📥 *INSTAGRAM*\n━━━━━━━━━━━━━━\n🖼️ Images: *{count}*\n📦 Size: *{size}*\n👻 Ghost Nexora Bot',
 }
