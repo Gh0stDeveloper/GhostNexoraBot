@@ -356,3 +356,107 @@ export async function downloadPinterestMedia(input: string): Promise<SocialDownl
 
   throw new Error(`No pude obtener media de Pinterest. ${errors.join(' · ')}`)
 }
+
+export type PinterestSearchResult = {
+  id: string
+  title: string
+  author: string
+  type: 'image' | 'video'
+  url: string
+  download: string
+}
+
+function pinterestSearchResultFromPin(pin: Record<string, unknown>): PinterestSearchResult | null {
+  const id = typeof pin.id === 'string' ? pin.id : ''
+  const images = (pin.images ?? {}) as Record<string, { url?: unknown }>
+  const raw = images.orig?.url ?? images['736x']?.url ?? images['474x']?.url ?? images['236x']?.url
+  if (typeof raw !== 'string' || !raw) return null
+  const download = pinterestOriginalUrl(raw)
+  if (!/^https:\/\/i\.pinimg\.com\//i.test(download)) return null
+  return {
+    id,
+    // La búsqueda de Pinterest en HTML no expone título ni autor en el
+    // estado inicial; el comando activo solo usa la URL de descarga.
+    title: '',
+    author: '',
+    type: 'image',
+    url: id ? `https://www.pinterest.com/pin/${id}/` : '',
+    download,
+  }
+}
+
+function pinterestSearchResultsFromRawUrls(html: string): PinterestSearchResult[] {
+  // Respaldo si Pinterest cambia el JSON inicial: las URLs de pinimg
+  // siguen viniendo en los preloads de la página.
+  const seen = new Set<string>()
+  const results: PinterestSearchResult[] = []
+  const pattern = /https?:\/\/i\.pinimg\.com\/(?:\d+x|originals)\/([0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+\.(?:jpe?g|png|webp|gif))/gi
+  for (const match of html.matchAll(pattern)) {
+    const hash = match[1]!
+    if (seen.has(hash)) continue
+    seen.add(hash)
+    results.push({
+      id: '',
+      title: '',
+      author: '',
+      type: 'image',
+      url: '',
+      download: `https://i.pinimg.com/originals/${hash}`,
+    })
+  }
+  return results
+}
+
+/**
+ * Extrae los resultados de una página de búsqueda de Pinterest
+ * (https://www.pinterest.com/search/pins/?q=...). La página es React con
+ * renderizado en servidor: los pins vienen en el JSON
+ * `__PWS_INITIAL_PROPS__` (`initialReduxState.pins`, id + imágenes en
+ * 236x/474x/736x/orig). Sin título ni autor en ese estado: el comando solo
+ * necesita la URL de descarga original.
+ */
+export function parsePinterestSearchHtml(html: string): PinterestSearchResult[] {
+  const script = /<script id="__PWS_INITIAL_PROPS__" type="application\/json">(.*?)<\/script>/s.exec(html)?.[1]
+  if (script) {
+    try {
+      const data = JSON.parse(script) as { initialReduxState?: { pins?: Record<string, Record<string, unknown>> } }
+      const pins = data.initialReduxState?.pins ?? {}
+      const seen = new Set<string>()
+      const results: PinterestSearchResult[] = []
+      for (const pin of Object.values(pins)) {
+        const item = pinterestSearchResultFromPin(pin)
+        if (!item || seen.has(item.download)) continue
+        seen.add(item.download)
+        results.push(item)
+      }
+      if (results.length) return results
+    } catch { /* cae al respaldo por URLs sueltas */ }
+  }
+  return pinterestSearchResultsFromRawUrls(html)
+}
+
+/**
+ * Búsqueda de Pinterest con código propio (sin Lempi): descarga la página
+ * de búsqueda y extrae los pins públicos con su imagen original.
+ */
+export async function searchPinterestPins(
+  query: string,
+  limit = 12,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PinterestSearchResult[]> {
+  const normalized = query.trim()
+  if (!normalized) throw new Error('Debes indicar qué quieres buscar en Pinterest.')
+  const response = await fetchImpl(`https://www.pinterest.com/search/pins/?q=${encodeURIComponent(normalized)}`, {
+    redirect: 'follow',
+    headers: {
+      'user-agent': UA,
+      accept: 'text/html,application/xhtml+xml',
+      'accept-language': 'es-MX,es;q=0.9,en;q=0.8',
+    },
+    signal: AbortSignal.timeout(25_000),
+  })
+  if (!response.ok) throw new Error(`Pinterest respondió HTTP ${response.status}.`)
+  const html = await response.text()
+  if (!html.trim()) throw new Error('Pinterest no devolvió contenido.')
+  return parsePinterestSearchHtml(html).slice(0, Math.max(1, Math.min(20, limit)))
+}

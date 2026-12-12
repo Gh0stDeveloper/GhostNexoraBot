@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { sendCarousel, sendInteractiveCard } from '../services/interactive.js'
-import { downloadLempiMedia, searchLempiPinterest, type LempiDownloadedMedia } from '../services/lempi-api.js'
+import { downloadLempiMedia, type LempiDownloadedMedia } from '../services/lempi-api.js'
+import { searchPinterestDirect } from '../services/media-download-fixes-v2.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
 import { downloadFromUrl as downloadInstagramFromUrl } from '../services/local-downloads/instagram.js'
 import {
@@ -137,7 +138,8 @@ async function runPinterest(ctx: LegacyCompatibleCommandContext) {
   const query = requireText(ctx, `Uso: ${ctx.prefix}pinterest <búsqueda>`)
   let results
   try {
-    results = await searchLempiPinterest(query, 12)
+    // Motor propio (sin Lempi): búsqueda local de Pinterest.
+    results = await searchPinterestDirect(query, 12)
   } catch {
     throw new Error('No se pudo completar la búsqueda de Pinterest en este momento.')
   }

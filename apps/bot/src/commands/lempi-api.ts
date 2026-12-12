@@ -6,10 +6,8 @@ import {
   downloadLempiMedia,
   resolveLempiHappyMod,
   searchLempiHappyMod,
-  searchLempiPinterest,
   type LempiDownloadedMedia,
   type LempiHappyModResult,
-  type LempiPinterestResult,
 } from '../services/lempi-api.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
 
@@ -112,53 +110,6 @@ async function sendFormattedText(ctx: LegacyCompatibleCommandContext, text: stri
   for (const chunk of splitForWhatsApp(text)) await ctx.reply(chunk)
 }
 
-function pinterestBody(item: LempiPinterestResult) {
-  return [
-    item.title ? item.title.slice(0, 480) : 'Imagen de Pinterest',
-    item.author ? `Autor: ${item.author}` : '',
-    item.likes ? `Likes: ${item.likes}` : '',
-    item.type ? `Tipo: ${item.type}` : 'Tipo: imagen',
-  ].filter(Boolean).join('\n')
-}
-
-async function sendImagesDirectly(ctx: LegacyCompatibleCommandContext, items: Array<{ url: string; baseName: string }>, source: string) {
-  let sent = 0
-  let total = 0
-  for (const item of items.slice(0, 12)) {
-    try {
-      const result = await downloadLempiMedia(item.url, { kind: 'image', baseName: item.baseName })
-      try {
-        await ctx.socket.sendMessage(ctx.chatId, {
-          image: { url: result.filePath },
-          caption: sent === 0
-            ? `📥 *${source}*\n━━━━━━━━━━━━━━\n🖼️ Imágenes: *${items.length}*\n📏 Peso: *${formatBytes(result.size)}*\n👻 Ghost Nexora Bot`
-            : undefined,
-        }, { quoted: sent === 0 ? ctx.message : undefined })
-        sent += 1
-        total += result.size
-      } finally {
-        await result.cleanup()
-      }
-    } catch {
-      // Continue with the remaining media.
-    }
-  }
-  if (!sent) throw new Error(`No se pudo descargar ninguna imagen de ${source}.`)
-  recordSubbotDownload(ctx.instanceId, total)
-  return sent
-}
-
-async function showPinterest(ctx: LegacyCompatibleCommandContext, query: string) {
-  const results = await searchLempiPinterest(query, 20)
-  const images = results
-    .map((item, index) => item.download ? { url: item.download, baseName: `pinterest-${index + 1}` } : null)
-    .filter((item): item is { url: string; baseName: string } => Boolean(item))
-  if (!images.length) throw new Error('No encontré imágenes de Pinterest para esa búsqueda.')
-  await ctx.reply(`📥 *PINTEREST*\n━━━━━━━━━━━━━━\n⬇️ Descargando ${Math.min(12, images.length)} imágenes...`)
-  const sent = await sendImagesDirectly(ctx, images, 'Pinterest')
-  await ctx.reply(`✅ *PINTEREST*\n━━━━━━━━━━━━━━\n📤 ${sent} imágenes enviadas.`)
-}
-
 function happyModBody(item: LempiHappyModResult) {
   return [
     item.version ? `Versión: ${item.version}` : '',
@@ -229,19 +180,10 @@ async function sendPendingDownload(ctx: LegacyCompatibleCommandContext, token: s
 }
 
 export const lempiApiCommands: BotCommand[] = [
-  // TikTok/Instagram eliminados en la Fase 2: esos nombres los sirven ahora
-  // los comandos locales (tiktok-v15.ts, media-download-fixes-v2.ts). Este
-  // archivo conserva solo Pinterest, HappyMod y DeepSeek (siguen con Lempi).
-  {
-    name: 'pinterest',
-    aliases: ['pin', 'pinterestimg', 'pinterestimages'],
-    category: 'downloads',
-    description: 'Busca imágenes de Pinterest y las envía directamente.',
-    usage: 'pinterest <búsqueda>',
-    async handler(ctx) {
-      await showPinterest(ctx, requireQuery(ctx, `Uso: ${ctx.prefix}pinterest <búsqueda>`))
-    },
-  },
+  // TikTok/Instagram eliminados en la Fase 2 y Pinterest con motor propio:
+  // esos nombres los sirven ahora los comandos locales (tiktok-v15.ts,
+  // media-download-fixes-v2.ts). Este archivo conserva solo HappyMod y
+  // DeepSeek (siguen con Lempi).
   {
     name: 'pindl',
     aliases: ['pinterestdl'],

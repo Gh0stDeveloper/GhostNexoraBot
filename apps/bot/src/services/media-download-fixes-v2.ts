@@ -2,10 +2,11 @@ import * as cheerio from 'cheerio'
 import { config } from '../config.js'
 import {
   downloadLempiMedia,
-  searchLempiPinterest,
   type LempiDownloadedMedia,
   type LempiHappyModResult,
+  type LempiPinterestResult,
 } from './lempi-api.js'
+import { searchPinterestPins } from './social-media-download.js'
 import { requestLempiJson } from './lempi-client.js'
 
 const MEDIA_TIMEOUT_MS = 90_000
@@ -286,6 +287,15 @@ export async function downloadHappyModDirect(item: HappyModDirectResult): Promis
   })
 }
 
-export async function searchPinterestDirect(query: string, limit = 12) {
-  return searchLempiPinterest(query, Math.max(2, Math.min(20, limit)))
+export async function searchPinterestDirect(query: string, limit = 12): Promise<LempiPinterestResult[]> {
+  // Motor propio (sin Lempi): la búsqueda de Pinterest ya no pasa por la API.
+  const results = await searchPinterestPins(query, Math.max(2, Math.min(20, limit)))
+  return results.map((item) => ({
+    title: item.title,
+    author: item.author,
+    likes: '',
+    type: item.type,
+    url: item.url,
+    download: item.download,
+  }))
 }
