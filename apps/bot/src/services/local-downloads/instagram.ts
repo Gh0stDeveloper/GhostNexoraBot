@@ -16,6 +16,13 @@
  * - `/stories/` = story, `/p/` = post -> gallery-dl
  *   `--filename "{post_id}_{num:02d}.{extension}"`, and on gallery-dl
  *   failure retry with yt-dlp; unknown type -> yt-dlp.
+ * - Video (bot, corrección 2026-12-13): yt-dlp con cookies puede fallar
+ *   en reels cuando Instagram rechaza la sesión guardada (checkpoint:
+ *   devuelve HTML y yt-dlp muere con "Failed to parse JSON"), el mismo
+ *   rechazo que ya obligó al fallback de carrusel sin cookies. La ruta
+ *   de video reintenta SIN cookies y, si aún falla, con gallery-dl
+ *   (con y sin cookies). Antes un solo intento con cookies caía en el
+ *   clasificador como "carrusel de imágenes" para reels de video.
  * - Tercer intento (bot, no está en el script): si gallery-dl Y yt-dlp
  *   fallan en un post/story, `instagram-carousel.ts` trae el dump del
  *   post sin cookies y saca las fotos del JSON (scripts SJS de la página
@@ -115,6 +122,54 @@ async function downloadWithYtDlp(
     '--quiet',
     url,
   ])
+}
+
+async function downloadWithGalleryDl(
+  url: string,
+  tempDir: string,
+  cookieArgs: string[],
+): Promise<void> {
+  await runTrackedTool('gallery-dl', 'gallery-dl instagram video', [
+    ...cookieArgs,
+    '--destination', tempDir,
+    '--filename', '{post_id}_{num:02d}.{extension}',
+    url,
+  ])
+}
+
+/**
+ * Ruta de video con reintentos. La sesión guardada puede estar rechazada
+ * (checkpoint) aunque el contenido sea público: con cookies yt-dlp recibe
+ * HTML y falla parseando JSON, sin cookies el mismo reel baja. Orden:
+ * yt-dlp con cookies -> yt-dlp sin cookies -> gallery-dl con cookies ->
+ * gallery-dl sin cookies (sin duplicar intentos cuando no hay cookies).
+ */
+async function downloadVideo(
+  url: string,
+  baseName: string,
+  tempDir: string,
+  cookieArgs: string[],
+): Promise<{ fallbackUsed: boolean; provider: string }> {
+  const attempts: Array<{ label: string; run: () => Promise<void> }> = []
+  if (cookieArgs.length) {
+    attempts.push({ label: 'yt-dlp', run: () => downloadWithYtDlp(url, baseName, tempDir, cookieArgs) })
+  }
+  attempts.push({ label: 'yt-dlp-sin-cookies', run: () => downloadWithYtDlp(url, baseName, tempDir, []) })
+  if (cookieArgs.length) {
+    attempts.push({ label: 'gallery-dl', run: () => downloadWithGalleryDl(url, tempDir, cookieArgs) })
+  }
+  attempts.push({ label: 'gallery-dl-sin-cookies', run: () => downloadWithGalleryDl(url, tempDir, []) })
+
+  const errors: string[] = []
+  for (const [index, attempt] of attempts.entries()) {
+    try {
+      await attempt.run()
+      return { fallbackUsed: index > 0, provider: index === 0 ? 'yt-dlp' : attempt.label }
+    } catch (error) {
+      errors.push(`${attempt.label}: ${compactError(error, 400)}`)
+    }
+  }
+  throw new Error(`Instagram: no se pudo descargar el video. Intentos: ${errors.join(' | ')}`)
 }
 
 async function downloadPostOrStory(
@@ -239,7 +294,9 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
     let fallbackUsed = false
     let provider: string | undefined
     if (type === 'video' || type === 'unknown') {
-      await downloadWithYtDlp(url, baseName, tempDir, cookieArgs)
+      const videoResult = await downloadVideo(url, baseName, tempDir, cookieArgs)
+      fallbackUsed = videoResult.fallbackUsed
+      provider = videoResult.provider
     } else {
       const postResult = await downloadPostOrStory(url, type, baseName, tempDir, cookieArgs)
       fallbackUsed = postResult.fallbackUsed
@@ -266,6 +323,6 @@ export async function downloadFromUrl(input: string, tempDir: string): Promise<I
       fallbackUsed,
     }
   } catch (error) {
-    throw classifyDownloadError(error, 'instagram', cookiesUsed)
+    throw classifyDownloadError(error, 'instagram', cookiesUsed, { contentType: type })
   }
 }

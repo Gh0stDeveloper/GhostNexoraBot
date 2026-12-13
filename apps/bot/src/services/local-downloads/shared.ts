@@ -357,7 +357,12 @@ function failure(
  * vencidas). El detalle técnico original se conserva en el mensaje y en
  * `DownloadFailureError.detail` (el log lo muestra).
  */
-export function classifyDownloadError(error: unknown, network: CookieNetwork, cookiesUsed: boolean): Error {
+export function classifyDownloadError(
+  error: unknown,
+  network: CookieNetwork,
+  cookiesUsed: boolean,
+  options: { contentType?: string } = {},
+): Error {
   if (error instanceof DownloadFailureError) return error
   const label = DOWNLOAD_NETWORK_LABELS[network]
   const message = error instanceof Error ? error.message : String(error)
@@ -416,6 +421,19 @@ export function classifyDownloadError(error: unknown, network: CookieNetwork, co
       network,
       `La descarga fue bloqueada por ${label} (demasiadas peticiones). Espera unos minutos o sube cookies con .cookies ${network}.`,
       detail,
+    )
+  }
+  if (options.contentType === 'video' && CAROUSEL_PATTERNS.some((pattern) => pattern.test(haystack))) {
+    // Un reel/tv NO es un carrusel: los mismos textos (JSONDecodeError /
+    // Failed to parse JSON / No video formats found) en la ruta de video
+    // significan sesión rechazada o bloqueo, no fotos que extraer. Sin
+    // esta rama el usuario veía "parece un carrusel de imágenes" para
+    // reels de video (caso real 2026-12-13, tres reels seguidos).
+    return new DownloadFailureError(
+      'blocked',
+      network,
+      `No se pudo descargar ese video de ${label}: la plataforma rechazó la petición o la sesión guardada. Inténtalo de nuevo en un momento o sube cookies nuevas con .cookies ${network}.`,
+      compactError(message, 2000),
     )
   }
   if (CAROUSEL_PATTERNS.some((pattern) => pattern.test(haystack))) {

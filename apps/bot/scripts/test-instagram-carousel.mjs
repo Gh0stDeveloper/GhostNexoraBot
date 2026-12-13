@@ -10,6 +10,13 @@ import { join } from 'node:path'
 // test-sticker-reaction-relay.mjs).
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'instagram-carousel-test-'))
 
+// Cookies guardadas presentes (como en la VPS): la ruta de video debe
+// reintentar sin ellas cuando Instagram rechaza la sesión.
+const cookiesDir = mkdtempSync(join(tmpdir(), 'instagram-carousel-cookies-'))
+const cookiesPath = join(cookiesDir, 'cookies.txt')
+writeFileSync(cookiesPath, '# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tfake\n')
+process.env.YTDLP_COOKIES_FILE = cookiesPath
+
 const { extractCarouselImageUrls, downloadCarouselImages } = await import(
   '../dist/services/local-downloads/instagram-carousel.js'
 )
@@ -178,6 +185,21 @@ test('clasificador: el diagnóstico del carrusel va al detalle, no al usuario', 
   assert.match(classified.detail, /\.dump 336123B sjs=0 json=sí xig=sí urls=0/)
 })
 
+test('clasificador: un reel con Failed to parse JSON NO se reporta como carrusel', () => {
+  // Caso real 2026-12-13: tres reels de video fallaron con el mensaje de
+  // carrusel porque la sesión guardada estaba rechazada.
+  const classified = classifyDownloadError(
+    new Error('Command failed with exit code 1: yt-dlp — ERROR: [Instagram] DeUGEl6s7rE: Failed to parse JSON (caused by JSONDecodeError("Expecting value in \'<!DOCTYPE \': line 1 column 1 (char 0)")).'),
+    'instagram',
+    true,
+    { contentType: 'video' },
+  )
+  assert.doesNotMatch(classified.message, /carrusel/i)
+  assert.match(classified.message, /video de Instagram/i)
+  assert.doesNotMatch(classified.message, /JSONDecodeError/)
+  assert.match(classified.detail, /JSONDecodeError/)
+})
+
 test('clasificador: un fallo de login sin cookies sigue pidiendo las cookies', () => {
   const classified = classifyDownloadError(new Error('Login required'), 'instagram', false)
   assert.match(classified.message, /Faltan las cookies de Instagram/)
@@ -214,7 +236,20 @@ for a in "$@"; do
   prev="$a"
   last="$a"
 done
+has_cookies=0
+for a in "$@"; do
+  if [ "$a" = "--cookies" ]; then has_cookies=1; fi
+done
 case "$last" in
+  *DeUGEl6s7rE*)
+    if [ "$has_cookies" = "1" ]; then
+      echo "ERROR: [Instagram] DeUGEl6s7rE: Failed to parse JSON (caused by JSONDecodeError)" >&2
+      exit 1
+    fi
+    file=$(printf '%s' "$out" | sed 's/%(id)s/abc123/g; s/%(ext)s/mp4/g')
+    printf 'fake-mp4-bytes' > "$file"
+    exit 0
+    ;;
   *DgpvE8tEd7c*)
     if [ "$write_pages" = "1" ]; then
       cat "$FIXTURE_PATH" > "$PWD/DgpvE8tEd7c_https_-_www.instagram.com_p_DgpvE8tEd7c.dump"
@@ -276,6 +311,16 @@ test('downloadFromUrl: un video sigue por yt-dlp sin tocar el fallback', async (
   assert.equal(result.type, 'video')
   assert.equal(result.fallbackUsed, false)
   assert.equal(result.provider, 'yt-dlp')
+  assert.equal(result.files.length, 1)
+  assert.equal(result.files[0].kind, 'video')
+})
+
+test('downloadFromUrl: reel con cookies rechazadas reintenta sin cookies y baja el video', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'instagram-reel-cookies-'))
+  const result = await downloadFromUrl('https://www.instagram.com/reel/DeUGEl6s7rE/', tempDir)
+  assert.equal(result.type, 'video')
+  assert.equal(result.fallbackUsed, true)
+  assert.equal(result.provider, 'yt-dlp-sin-cookies')
   assert.equal(result.files.length, 1)
   assert.equal(result.files[0].kind, 'video')
 })
