@@ -1,6 +1,6 @@
 import type { LegacyCompatibleCommandContext } from '../types.js'
 import { getContextInfo } from './message.js'
-import { preferredJid, registerIdentity, resolveStoredIdentity } from '../services/identity.js'
+import { preferredJid, registerIdentity, resolveKnownPhoneJid, resolveStoredIdentity } from '../services/identity.js'
 
 export type ResolveTargetOptions = {
   allowNumber?: boolean
@@ -14,7 +14,11 @@ export async function canonicalizeTarget(ctx: LegacyCompatibleCommandContext, ca
   const participant = metadata?.participants.find((item) => [item.id, item.phoneNumber, item.lid].filter(Boolean).includes(candidate))
   if (!participant) return resolveStoredIdentity(candidate)
   const aliases = [participant.id, participant.phoneNumber, participant.lid, candidate].filter((value): value is string => Boolean(value))
-  const canonical = preferredJid([participant.phoneNumber, participant.id, candidate, participant.lid])
+  // La identidad almacenada (LID -> número real ya conocido) va al frente:
+  // si WhatsApp oculta el número en los metadatos, no debemos degradar al
+  // usuario a su @lid ni acreditar a esa cartera fantasma.
+  const stored = aliases.map((alias) => resolveStoredIdentity(alias))
+  const canonical = preferredJid([...stored, participant.phoneNumber, participant.id, candidate, participant.lid])
   return canonical ? registerIdentity(ctx.chatId, aliases, canonical) : resolveStoredIdentity(candidate)
 }
 
@@ -26,7 +30,13 @@ export async function resolveTarget(ctx: LegacyCompatibleCommandContext, options
 
   if (!candidate && options.allowNumber !== false) {
     const raw = ctx.args.find((arg) => /^\+?[\d ()-]{8,22}$/.test(arg))?.replace(/\D/g, '')
-    if (raw && raw.length >= 8 && raw.length <= 15) candidate = `${raw}@s.whatsapp.net`
+    if (raw && raw.length >= 8 && raw.length <= 15) {
+      // Resolver contra cuentas conocidas por sufijo de 10 dígitos: un
+      // número sin código de país (o con 52 en vez de 521) debe llegar a la
+      // cartera real, no crear una fantasma. Sin coincidencia única y con
+      // solo 10 dígitos, no se adivina: se pide el número completo.
+      candidate = resolveKnownPhoneJid(raw) || (raw.length > 10 ? `${raw}@s.whatsapp.net` : '')
+    }
   }
 
   if (!candidate) {
