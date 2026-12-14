@@ -107,6 +107,9 @@ SNAPSHOT="$(release_state_create_snapshot "release-update-${TARGET_REF}")"
 log "Persistent snapshot: ${SNAPSHOT}"
 ACTIVATED=1
 
+# Tras el snapshot (que puede contener .env): código y artefactos legibles
+# por el usuario del servicio, no 0600 root.
+umask 0022
 git reset --hard "${TARGET_SHA}"
 npm install >/tmp/ghost-nexora-release-install.log 2>&1
 npm run build >/tmp/ghost-nexora-release-build.log 2>&1

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# El trigger .actualizar corre como root con UMask=0077. Sin esto, el
+# git checkout/pull crea el código 0600 root y el usuario del servicio
+# (ghostbot) no puede leer ni package.json: el bot entra en bucle de
+# reinicio. 0022 desde el inicio; .env se re-fija a 0600/0640 abajo.
+umask 0022
+
 INSTALL_DIR="${INSTALL_DIR:-/opt/ghost-nexora-bot}"
 BRANCH="${BRANCH:-main}"
 SERVICE_USER="${SERVICE_USER:-}"
@@ -81,7 +87,7 @@ fi
 
 set_env() {
   local key="$1" value="$2"
-  [[ -f .env ]] || cp .env.example .env
+  if [[ ! -f .env ]]; then cp .env.example .env; chmod 0600 .env; fi
   if grep -q "^${key}=" .env; then sed -i "s|^${key}=.*|${key}=${value}|" .env; else printf '%s=%s\n' "${key}" "${value}" >> .env; fi
 }
 
@@ -189,6 +195,12 @@ CURRENT_UPDATE_PROGRESS=18
 update_progress fetch running 18 "Código actualizado a ${NEW_SHA:0:12}."
 ok "Código actualizado: ${NEW_SHA:0:12}"
 
+# Normaliza permisos del código recién bajado de inmediato: si una etapa
+# posterior falla, el checkout ya queda legible por el usuario del servicio.
+if [[ -f "${RUNTIME_PERMS}" ]]; then
+  INSTALL_DIR="${INSTALL_DIR}" SERVICE_USER="${SERVICE_USER}" bash "${RUNTIME_PERMS}"
+fi
+
 section '2/8 · Detectando componentes existentes'
 refresh_web_enabled
 refresh_llm_enabled
@@ -208,10 +220,8 @@ if command -v yt-dlp >/dev/null 2>&1; then
   ok "yt-dlp: $(yt-dlp --version 2>/dev/null || echo desconocido)"
 fi
 
-# El trigger .actualizar se ejecuta con UMask=0077 para proteger su request.
-# A partir de npm/build usamos 0022 para que los artefactos root sean legibles
-# por el usuario no privilegiado del bot. .env se vuelve a fijar a 0640.
-umask 0022
+# umask 0022 ya quedó fijado al inicio (antes del git pull) para que código
+# y artefactos root sean legibles por el usuario del bot. .env va a 0640.
 
 section '4/8 · Dependencias Node'
 CURRENT_UPDATE_STAGE="dependencies"

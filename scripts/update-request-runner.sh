@@ -45,5 +45,8 @@ fi
 # Evitamos chmod sobre archivos versionados porque eso ensuciaba el checkout y
 # podía bloquear la siguiente actualización.
 cd "${INSTALL_DIR}"
+# Este runner privilegiado hereda UMask=0077; el actualizador fija 0022 al
+# inicio, y aquí también para que ningún archivo del checkout nazca 0600.
+umask 0022
 exec env INSTALL_DIR="${INSTALL_DIR}" STATE_DIR="${STATE_DIR}" DATA_DIR="${DATA_DIR}" UPDATE_JOB_ID="${UPDATE_JOB_ID}" \
   bash "${INSTALL_DIR}/scripts/update.sh"
