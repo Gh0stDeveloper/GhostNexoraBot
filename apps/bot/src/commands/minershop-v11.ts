@@ -54,7 +54,6 @@ async function minerShopCommand(ctx: LegacyCompatibleCommandContext) {
       footer: 'Nexora Mining · Ghost Nexora Bot',
       buttons: [
         { type: 'reply' as const, text: '🛒 Comprar', id: `${ctx.prefix}minerbuy ${id} 1` },
-        { type: 'reply' as const, text: '🪙 Mi saldo', id: `${ctx.prefix}balance` },
         { type: 'reply' as const, text: '⛏️ Mis mineros', id: `${ctx.prefix}miner` },
       ],
     }
