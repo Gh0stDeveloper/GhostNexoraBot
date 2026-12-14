@@ -101,7 +101,13 @@ function mergeEconomyUser(alias: string, canonical: string) {
   const canonicalRow = db.prepare('SELECT wallet, bank, last_work as lastWork, last_rob as lastRob, profession, created_at as createdAt FROM economy_users WHERE user_jid = ?').get(canonical) as typeof aliasRow
 
   if (!canonicalRow) {
-    db.prepare('UPDATE economy_users SET user_jid = ? WHERE user_jid = ?').run(canonical, alias)
+    // economy_users es una vista temporal con triggers INSTEAD OF: un
+    // UPDATE de user_jid crearía la fila canónica sin borrar la alias,
+    // dejando dos filas con el mismo saldo. Insertar + borrar es seguro.
+    db.prepare(`INSERT INTO economy_users(user_jid, wallet, bank, last_work, last_rob, profession, created_at)
+      VALUES(?, ?, ?, ?, ?, ?, ?)`)
+      .run(canonical, aliasRow.wallet, aliasRow.bank, aliasRow.lastWork, aliasRow.lastRob, aliasRow.profession, aliasRow.createdAt)
+    db.prepare('DELETE FROM economy_users WHERE user_jid = ?').run(alias)
   } else {
     // Cada identidad nació con 250 NXC. Al unir LID y PN se conserva una sola
     // bonificación inicial y todo el movimiento real. El descuento de la
@@ -177,7 +183,17 @@ function mergeEconomyUser(alias: string, canonical: string) {
 repairNegativeEconomyBalances()
 
 export function registerIdentity(groupJid: string | undefined, aliases: string[], canonicalJid: string) {
-  const canonical = canonicalJid || preferredJid(aliases)
+  let canonical = canonicalJid || preferredJid(aliases)
+  // Nunca degradar una identidad telefónica ya conocida a @lid: en grupos
+  // con direccionamiento LID los metadatos pueden traer solo el LID aunque
+  // ya conozcamos el número real de ese usuario. Si algún alias ya resolvía
+  // a un número, ese número sigue siendo el canónico.
+  if (canonical && !isPhoneJid(canonical)) {
+    const known = [...aliases, canonical]
+      .map((alias) => resolveStoredIdentity(alias))
+      .find(isPhoneJid)
+    if (known) canonical = known
+  }
   if (!canonical) return ''
   db.exec('BEGIN IMMEDIATE')
   try {
@@ -231,4 +247,30 @@ export function groupEconomyTop(groupJid: string, limit = 10) {
     FROM group_members gm JOIN economy_users e ON e.user_jid = gm.user_jid
     WHERE gm.group_jid = ? ORDER BY total DESC LIMIT ?`)
     .all(groupJid, Math.max(1, Math.min(25, limit))) as Array<{ userJid: string; wallet: number; bank: number; total: number }>
+}
+
+/**
+ * Resuelve un número escrito por el usuario contra cuentas/alias conocidos
+ * por sufijo de 10 dígitos (cubre 55…, 5255… y 52155…). Devuelve el JID
+ * telefónico canónico solo si la coincidencia es única; si no hay ninguna
+ * o hay varias, devuelve '' para no acreditar a una cuenta fantasma.
+ */
+export function resolveKnownPhoneJid(digits: string) {
+  const clean = String(digits || '').replace(/\D/g, '')
+  if (clean.length < 10) return ''
+  const suffix = clean.slice(-10)
+  const candidates = new Set<string>()
+  const rows = db.prepare(`
+    SELECT canonical_jid AS jid FROM identity_aliases WHERE canonical_jid LIKE '%@s.whatsapp.net'
+    UNION
+    SELECT user_jid AS jid FROM economy_users WHERE user_jid LIKE '%@s.whatsapp.net'
+  `).all() as Array<{ jid: string }>
+  for (const row of rows) {
+    const phone = row.jid.split('@')[0]!.replace(/\D/g, '')
+    if (phone.endsWith(suffix)) candidates.add(row.jid)
+  }
+  // El número exacto escrito también cuenta si ya es una cuenta conocida.
+  const exact = `${clean}@s.whatsapp.net`
+  if (candidates.has(exact)) return exact
+  return candidates.size === 1 ? [...candidates][0]! : ''
 }
