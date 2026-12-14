@@ -27,6 +27,23 @@ export type {
   InteractiveSelectSection,
 } from './ui-compat.js'
 
+/**
+ * Buttons past the per-card carousel limit are collected into one navigation
+ * card. Cards often repeat the same overflow button (e.g. every shop card
+ * carries the same third button), so dedupe by type + target before sending:
+ * WhatsApp renders duplicate native-flow buttons badly or rejects them.
+ */
+export function dedupeCarouselOverflowButtons(buttons: InteractiveButton[]): InteractiveButton[] {
+  const seen = new Set<string>()
+  return buttons.filter((button) => {
+    const target = 'id' in button ? button.id : 'url' in button ? button.url : 'code' in button ? button.code : button.text
+    const key = `${button.type}:${target}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 function interactiveLocale(socket: WASocket, chatId: string): LocaleCode {
   const context = localizedSocketContext(socket)
   if (context?.chatId === chatId) return context.locale
@@ -335,9 +352,9 @@ export async function sendCarousel(
     return prepared
   }))
 
-  const overflowButtons = sourceCards
-    .flatMap((card) => card.buttons.slice(WHATSAPP_STABLE_UI_POLICY.maxButtonsPerCarouselCard))
-    .slice(0, WHATSAPP_STABLE_UI_POLICY.maxNativeButtons)
+  const overflowButtons = dedupeCarouselOverflowButtons(
+    sourceCards.flatMap((card) => card.buttons.slice(WHATSAPP_STABLE_UI_POLICY.maxButtonsPerCarouselCard)),
+  ).slice(0, WHATSAPP_STABLE_UI_POLICY.maxNativeButtons)
 
   const cards = sourceCards.map((card, index) => {
     const imageMessage = preparedImages[index]
