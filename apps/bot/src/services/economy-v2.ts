@@ -49,17 +49,23 @@ export const economyV2 = {
     if (victim.wallet < 50) return { ok: true as const, success: false as const, amount: 0, reason: 'empty' as const, balance: economy.balance(thiefJid) }
     const success = Math.random() < 0.45
     if (!success) {
-      const penalty = Math.min(economy.balance(thiefJid).wallet, 35 + Math.floor(Math.random() * 66))
+      let penalty = Math.min(economy.balance(thiefJid).wallet, 35 + Math.floor(Math.random() * 66))
       if (penalty > 0) {
-        db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(penalty, thiefJid)
-        ledger(thiefJid, 'rob_penalty', -penalty, victimJid)
+        const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+          SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+          WHERE user_jid = ? AND wallet >= ?`).run(penalty, thiefJid, penalty)
+        if (Number(debited.changes) !== 1) penalty = 0
+        else ledger(thiefJid, 'rob_penalty', -penalty, victimJid)
       }
       return { ok: true as const, success: false as const, amount: penalty, reason: 'failed' as const, balance: economy.balance(thiefJid) }
     }
     const amount = Math.max(20, Math.min(800, Math.floor(victim.wallet * (0.05 + Math.random() * 0.2))))
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(amount, victimJid)
+      const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+        SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+        WHERE user_jid = ? AND wallet >= ?`).run(amount, victimJid, amount)
+      if (Number(debited.changes) !== 1) throw new Error('La víctima ya no tiene suficientes Nexora Coins en la cartera.')
       db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(amount, thiefJid)
       ledger(thiefJid, 'rob_gain', amount, victimJid)
       ledger(victimJid, 'rob_loss', -amount, thiefJid)
@@ -80,10 +86,13 @@ export const economyV2 = {
       ledger(userJid, 'crime_gain_v2', amount)
       return { ok: true as const, success: true as const, amount, balance: economy.balance(userJid) }
     }
-    const penalty = Math.min(economy.balance(userJid).wallet, 80 + Math.floor(Math.random() * 221))
+    let penalty = Math.min(economy.balance(userJid).wallet, 80 + Math.floor(Math.random() * 221))
     if (penalty) {
-      db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(penalty, userJid)
-      ledger(userJid, 'crime_penalty_v2', -penalty)
+      const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+        SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+        WHERE user_jid = ? AND wallet >= ?`).run(penalty, userJid, penalty)
+      if (Number(debited.changes) !== 1) penalty = 0
+      else ledger(userJid, 'crime_penalty_v2', -penalty)
     }
     return { ok: true as const, success: false as const, amount: penalty, balance: economy.balance(userJid) }
   },
@@ -94,9 +103,17 @@ export const economyV2 = {
     if (remaining) return { ok: false as const, remaining }
     mark(userJid, 'daring')
     const success = Math.random() < 0.68
-    const amount = success ? 180 + Math.floor(Math.random() * 521) : Math.min(economy.balance(userJid).wallet, 40 + Math.floor(Math.random() * 121))
-    db.prepare(`UPDATE economy_users SET wallet = wallet ${success ? '+' : '-'} ? WHERE user_jid = ?`).run(amount, userJid)
-    ledger(userJid, success ? 'daring_gain_v2' : 'daring_penalty_v2', success ? amount : -amount)
+    let amount = success ? 180 + Math.floor(Math.random() * 521) : Math.min(economy.balance(userJid).wallet, 40 + Math.floor(Math.random() * 121))
+    if (success) {
+      db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(amount, userJid)
+      ledger(userJid, 'daring_gain_v2', amount)
+    } else {
+      const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+        SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+        WHERE user_jid = ? AND wallet >= ?`).run(amount, userJid, amount)
+      if (Number(debited.changes) !== 1) amount = 0
+      else ledger(userJid, 'daring_penalty_v2', -amount)
+    }
     return { ok: true as const, success, amount, balance: economy.balance(userJid) }
   },
 

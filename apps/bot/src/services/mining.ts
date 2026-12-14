@@ -91,7 +91,10 @@ function debitTotal(userJid: string, amount: number, note = 'NXC miner subscript
   if (balance.total < amount) throw new Error(`Necesitas ${amount.toLocaleString('es-MX')} ${COIN_SYMBOL}.`)
   const walletUse = Math.min(balance.wallet, amount)
   const bankUse = amount - walletUse
-  db.prepare('UPDATE economy_users SET wallet = wallet - ?, bank = bank - ? WHERE user_jid = ?').run(walletUse, bankUse, userJid)
+  const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+    SET wallet = wallet - ?, bank = bank - ?, updated_at = unixepoch('subsec') * 1000
+    WHERE user_jid = ? AND wallet >= ? AND bank >= ?`).run(walletUse, bankUse, userJid, walletUse, bankUse)
+  if (Number(debited.changes) !== 1) throw new Error(`Necesitas ${amount.toLocaleString('es-MX')} ${COIN_SYMBOL}.`)
   db.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, note, created_at) VALUES(?, ?, ?, ?, ?)')
     .run(userJid, 'miner_subscription', -amount, note, now())
   economy.recordGlobalLedger(userJid, 'miner_subscription', -amount, undefined, note)

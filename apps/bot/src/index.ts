@@ -22,7 +22,6 @@ import {
   recordControlLog,
   setControlPairQr,
 } from './services/control-api-v2.js'
-import { installAtomicWalletBridge } from './services/wallet-atomic.js'
 import { handleParticipantUpdateV2, moderateIncomingV2 } from './services/moderation-v2.js'
 import { observeMessageIdentity, resolveStoredIdentity } from './services/identity.js'
 import { handleKickSticker } from './services/human-stickers.js'
@@ -51,8 +50,6 @@ import { startOperationalHealthMonitor } from './services/operational-health.js'
 import { deliverPendingUpdateNotice, startUpdateNoticeWatcher } from './services/update-notice.js'
 import { recordGroupedError } from './services/error-groups.js'
 import { claimGroupMessage } from './services/message-claims.js'
-
-installAtomicWalletBridge()
 
 const startedAt = new Date()
 let connected = false

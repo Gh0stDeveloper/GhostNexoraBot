@@ -139,7 +139,10 @@ function transferRob(thiefJid: string, victimJid: string, amount: number) {
     const victim = economy.balance(victimJid)
     const actual = Math.max(0, Math.min(amount, victim.wallet))
     if (actual <= 0) throw new Error('La víctima ya no tiene NXC disponibles en la cartera.')
-    localDb.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(actual, victimJid)
+    const debited = localDb.prepare(`UPDATE global_wallet.global_economy_users
+      SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+      WHERE user_jid = ? AND wallet >= ?`).run(actual, victimJid, actual)
+    if (Number(debited.changes) !== 1) throw new Error('La víctima ya no tiene NXC disponibles en la cartera.')
     localDb.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(actual, thiefJid)
     localDb.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, counterparty_jid, note, created_at) VALUES(?, ?, ?, ?, ?, ?)').run(thiefJid, 'rob_gain_realistic', actual, victimJid, 'economy justice', now())
     localDb.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, counterparty_jid, note, created_at) VALUES(?, ?, ?, ?, ?, ?)').run(victimJid, 'rob_loss_realistic', -actual, thiefJid, 'economy justice', now())
@@ -180,8 +183,9 @@ export const economyJustice = {
 
     globalDb.exec('BEGIN IMMEDIATE')
     try {
-      globalDb.prepare('UPDATE global_economy_users SET wallet = wallet - ?, bank = bank - ?, updated_at = ? WHERE user_jid = ?')
-        .run(walletUse, bankUse, now(), userJid)
+      const debited = globalDb.prepare('UPDATE global_economy_users SET wallet = wallet - ?, bank = bank - ?, updated_at = ? WHERE user_jid = ? AND wallet >= ? AND bank >= ?')
+        .run(walletUse, bankUse, now(), userJid, walletUse, bankUse)
+      if (Number(debited.changes) !== 1) throw new Error(`No tienes ${COIN_SYMBOL} disponibles para pagar la multa.`)
       let remainingPayment = paid
       const fines = globalDb.prepare("SELECT id, balance_due AS balanceDue FROM economy_fines WHERE user_jid = ? AND status = 'open' ORDER BY issued_at ASC").all(userJid) as Array<{ id: number; balanceDue: number }>
       for (const fine of fines) {

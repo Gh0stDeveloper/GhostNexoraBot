@@ -52,8 +52,15 @@ function ledger(userJid: string, kind: string, amount: number, note?: string) {
 function changeWallet(userJid: string, amount: number, kind: string, note?: string) {
   ensure(userJid)
   const value = Math.trunc(amount)
-  if (value < 0 && economy.balance(userJid).wallet < Math.abs(value)) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
-  db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(value, userJid)
+  if (value < 0) {
+    if (economy.balance(userJid).wallet < Math.abs(value)) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
+    const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+      SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+      WHERE user_jid = ? AND wallet >= ?`).run(-value, userJid, -value)
+    if (Number(debited.changes) !== 1) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
+  } else {
+    db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(value, userJid)
+  }
   ledger(userJid, kind, value, note)
   return economy.balance(userJid)
 }
