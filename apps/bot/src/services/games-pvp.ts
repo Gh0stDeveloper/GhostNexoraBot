@@ -17,7 +17,10 @@ function debit(userJid: string, amount: number, note: string, counterparty?: str
   if (!value) return 0
   const balance = economy.balance(userJid)
   if (balance.wallet < value) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} ${COIN_SYMBOL} en la cartera.`)
-  db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(value, userJid)
+  const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+    SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+    WHERE user_jid = ? AND wallet >= ?`).run(value, userJid, value)
+  if (Number(debited.changes) !== 1) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} ${COIN_SYMBOL} en la cartera.`)
   ledger(userJid, 'game_bet', -value, note, counterparty)
   return value
 }

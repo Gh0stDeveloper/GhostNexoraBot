@@ -42,6 +42,15 @@ export type SubbotRecord = {
   downloadBytes: number
 }
 
+export type AtomicWalletLeg = {
+  userJid: string
+  walletDelta?: number
+  bankDelta?: number
+  kind: string
+  counterparty?: string
+  note?: string
+}
+
 type LegacyEconomyRow = {
   userJid: string
   wallet: number
@@ -76,6 +85,12 @@ export class EconomyStore {
   readonly walletFile: string
   readonly db: DatabaseSync
   readonly walletDb: DatabaseSync
+  // >0 mientras esta instancia es dueña (o participante) de una transacción
+  // abierta en walletDb; permite que applyAtomicWallet sea reentrante.
+  private walletTxDepth = 0
+  // Ledger local pendiente: solo se vuelca tras el COMMIT global, para no
+  // dejar filas huérfanas si la transacción de walletDb hace rollback.
+  private pendingLocalLedger: Array<{ userJid: string; kind: string; amount: number; counterparty?: string; note?: string }> = []
 
   constructor() {
     mkdirSync(config.dataDir, { recursive: true })
@@ -336,6 +351,25 @@ export class EconomyStore {
           LIMIT 1
         );
       END;
+
+      -- Red de seguridad: ningún sitio (migrado o no) puede dejar wallet/bank
+      -- en negativo. En UPDATE solo aborta si el bucket empeora, para no
+      -- bloquear reparaciones sobre saldos negativos preexistentes ni
+      -- actualizaciones del otro bucket.
+      CREATE TRIGGER IF NOT EXISTS gn_wallet_no_negative_insert
+      BEFORE INSERT ON global_economy_users
+      WHEN NEW.wallet < 0 OR NEW.bank < 0
+      BEGIN
+        SELECT RAISE(ABORT, 'INSUFFICIENT_FUNDS');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS gn_wallet_no_negative_update
+      BEFORE UPDATE OF wallet, bank ON global_economy_users
+      WHEN (NEW.wallet < 0 AND NEW.wallet < OLD.wallet)
+        OR (NEW.bank < 0 AND NEW.bank < OLD.bank)
+      BEGIN
+        SELECT RAISE(ABORT, 'INSUFFICIENT_FUNDS');
+      END;
     `)
 
     const role = process.env.NEXORA_INSTANCE_ROLE === 'subbot' ? 'subbot' : 'main'
@@ -475,6 +509,110 @@ export class EconomyStore {
     this.db.prepare('INSERT OR IGNORE INTO economy_users(user_jid, created_at) VALUES(?, ?)').run(userJid, now())
   }
 
+  // Como ensureUser, pero escribiendo cada fila por su propia conexión:
+  // la global por walletDb (misma conexión que la transacción atómica, sin
+  // pelear por el lock del archivo vía la vista adjunta) y la local por db.
+  private ensureWalletUser(userJid: string) {
+    const stamp = now()
+    this.db.prepare('INSERT OR IGNORE INTO economy_local_users(user_jid, last_work, last_rob, profession, created_at) VALUES(?, 0, 0, ?, ?)')
+      .run(userJid, DEFAULT_PROFESSION, stamp)
+    this.walletDb.prepare('INSERT OR IGNORE INTO global_economy_users(user_jid, wallet, bank, created_at, updated_at) VALUES(?, ?, 0, ?, ?)')
+      .run(userJid, STARTING_WALLET, stamp, stamp)
+  }
+
+  private flushPendingLocalLedger() {
+    const entries = this.pendingLocalLedger.splice(0)
+    for (const entry of entries) {
+      try {
+        this.db.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, counterparty_jid, note, created_at) VALUES(?, ?, ?, ?, ?, ?)')
+          .run(entry.userJid, entry.kind, entry.amount, entry.counterparty ?? null, entry.note ?? null, now())
+      } catch {
+        // El ledger global es el autoritativo; un fallo del local no debe
+        // deshacer una transacción global ya confirmada.
+      }
+    }
+  }
+
+  // Ejecuta fn dentro de BEGIN IMMEDIATE sobre walletDb. Si ya hay una
+  // transacción activa en walletDb (propia, por reentrancia, o abierta por
+  // código externo sobre la misma conexión), se une a ella sin BEGIN/COMMIT
+  // propios: el dueño de la transacción decide commit/rollback.
+  private withWalletTransaction<T>(fn: () => T): T {
+    const externalTx = this.walletTxDepth === 0
+      && (this.walletDb as { isTransaction?: boolean }).isTransaction === true
+    if (this.walletTxDepth > 0 || externalTx) {
+      this.walletTxDepth += 1
+      try {
+        return fn()
+      } finally {
+        this.walletTxDepth -= 1
+      }
+    }
+    const ledgerMark = this.pendingLocalLedger.length
+    this.walletDb.exec('BEGIN IMMEDIATE')
+    this.walletTxDepth = 1
+    try {
+      const result = fn()
+      this.walletDb.exec('COMMIT')
+      this.walletTxDepth = 0
+      this.flushPendingLocalLedger()
+      return result
+    } catch (error) {
+      this.walletTxDepth = 0
+      try { this.walletDb.exec('ROLLBACK') } catch {}
+      this.pendingLocalLedger.length = ledgerMark
+      throw error
+    }
+  }
+
+  // Primitiva atómica de dinero: aplica todas las patas o ninguna, en una
+  // sola transacción BEGIN IMMEDIATE sobre la DB global. Cada pata es un
+  // UPDATE guardado (el saldo resultante de cada bucket debe ser >= 0), así
+  // que procesos concurrentes (main/subbots) no pueden sobregirar aunque
+  // hayan leído un saldo viejo. El ledger global de cada pata se escribe en
+  // la misma transacción; el local se vuelca tras el commit.
+  applyAtomicWallet(legs: AtomicWalletLeg[]) {
+    if (!Array.isArray(legs) || legs.length === 0) return
+    const normalized = legs.map((leg) => {
+      const walletDelta = Math.trunc(leg.walletDelta ?? 0)
+      const bankDelta = Math.trunc(leg.bankDelta ?? 0)
+      if (!leg.userJid || !leg.kind || !Number.isFinite(walletDelta) || !Number.isFinite(bankDelta)) {
+        throw new Error('Movimiento de cartera inválido.')
+      }
+      return { ...leg, walletDelta, bankDelta }
+    })
+    // Ensure antes de BEGIN: crear usuarios fuera de la transacción evita
+    // contención de locks entre conexiones. Si ya hay transacción activa
+    // (reentrancia), ensureWalletUser escribe por walletDb y se une a ella.
+    for (const leg of normalized) this.ensureWalletUser(leg.userJid)
+
+    this.withWalletTransaction(() => {
+      for (const leg of normalized) {
+        const result = this.walletDb.prepare(`
+          UPDATE global_economy_users
+          SET wallet = wallet + ?, bank = bank + ?, updated_at = ?
+          WHERE user_jid = ? AND wallet + ? >= 0 AND bank + ? >= 0
+        `).run(leg.walletDelta, leg.bankDelta, now(), leg.userJid, leg.walletDelta, leg.bankDelta)
+        if (Number(result.changes) !== 1) {
+          throw new Error('Fondos insuficientes para completar la operación.')
+        }
+        const amount = leg.walletDelta + leg.bankDelta
+        this.walletDb.prepare('INSERT INTO economy_global_ledger(user_jid, kind, amount, counterparty_jid, note, instance_role, instance_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(
+            leg.userJid,
+            leg.kind,
+            amount,
+            leg.counterparty ?? null,
+            leg.note ?? null,
+            process.env.NEXORA_INSTANCE_ROLE === 'subbot' ? 'subbot' : 'main',
+            Number(process.env.NEXORA_SUBBOT_ID || 0) || null,
+            now(),
+          )
+        this.pendingLocalLedger.push({ userJid: leg.userJid, kind: leg.kind, amount, counterparty: leg.counterparty, note: leg.note })
+      }
+    })
+  }
+
   recordGlobalLedger(userJid: string, kind: string, amount: number, counterparty?: string, note?: string) {
     const params = [
       userJid,
@@ -506,8 +644,15 @@ export class EconomyStore {
   }
 
   balance(userJid: string) {
-    this.ensureUser(userJid)
-    const row = this.db.prepare('SELECT wallet, bank FROM economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+    // Lectura directa por walletDb: ve la transacción atómica en curso si la
+    // hay (reentrancia) y evita el INSERT de ensureUser en cada consulta,
+    // que tomaba el lock de escritura de ambas DBs y bloqueaba contra una
+    // transacción abierta en walletDb. Solo se crea el usuario si no existe.
+    let row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number } | undefined
+    if (!row) {
+      this.ensureWalletUser(userJid)
+      row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+    }
     return { wallet: int(row.wallet), bank: int(row.bank), total: int(row.wallet) + int(row.bank) }
   }
 
@@ -544,10 +689,8 @@ export class EconomyStore {
     this.ensureUser(userJid)
     const value = Math.floor(amount)
     if (value <= 0) throw new Error('La cantidad debe ser mayor a 0.')
-    const current = this.balance(userJid)
-    if (current.wallet < value) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
-    this.db.prepare('UPDATE economy_users SET wallet = wallet - ?, bank = bank + ? WHERE user_jid = ?').run(value, value, userJid)
-    this.ledger(userJid, 'deposit', -value, undefined, 'wallet -> bank')
+    if (this.balance(userJid).wallet < value) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
+    this.applyAtomicWallet([{ userJid, walletDelta: -value, bankDelta: value, kind: 'deposit', note: 'wallet -> bank' }])
     return this.balance(userJid)
   }
 
@@ -555,31 +698,27 @@ export class EconomyStore {
     this.ensureUser(userJid)
     const value = Math.floor(amount)
     if (value <= 0) throw new Error('La cantidad debe ser mayor a 0.')
-    const current = this.balance(userJid)
-    if (current.bank < value) throw new Error('No tienes suficientes Nexora Coins en el banco.')
-    this.db.prepare('UPDATE economy_users SET bank = bank - ?, wallet = wallet + ? WHERE user_jid = ?').run(value, value, userJid)
-    this.ledger(userJid, 'withdraw', value, undefined, 'bank -> wallet')
+    if (this.balance(userJid).bank < value) throw new Error('No tienes suficientes Nexora Coins en el banco.')
+    this.applyAtomicWallet([{ userJid, walletDelta: value, bankDelta: -value, kind: 'withdraw', note: 'bank -> wallet' }])
     return this.balance(userJid)
   }
 
   transfer(fromJid: string, toJid: string, amount: number) {
     if (fromJid === toJid) throw new Error('No puedes transferirte a ti mismo.')
     const value = Math.floor(amount)
-    if (value <= 0) throw new Error('La cantidad debe ser mayor a 0.')
-    this.ensureUser(fromJid)
-    this.ensureUser(toJid)
-    if (this.balance(fromJid).wallet < value) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(value, fromJid)
-      this.db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(value, toJid)
-      this.ledger(fromJid, 'transfer_out', -value, toJid)
-      this.ledger(toJid, 'transfer_in', value, fromJid)
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+    if (!Number.isFinite(value) || value <= 0) throw new Error('La cantidad debe ser mayor a 0.')
+    this.ensureWalletUser(fromJid)
+    this.ensureWalletUser(toJid)
+    // Lectura y débito dentro del mismo BEGIN IMMEDIATE: el mensaje de
+    // cartera se conserva y la guarda de applyAtomicWallet es la que manda.
+    this.withWalletTransaction(() => {
+      const sender = this.walletDb.prepare('SELECT wallet FROM global_economy_users WHERE user_jid = ?').get(fromJid) as { wallet?: number } | undefined
+      if (int(sender?.wallet) < value) throw new Error('No tienes suficientes Nexora Coins en la cartera.')
+      this.applyAtomicWallet([
+        { userJid: fromJid, walletDelta: -value, kind: 'transfer_out', counterparty: toJid },
+        { userJid: toJid, walletDelta: value, kind: 'transfer_in', counterparty: fromJid },
+      ])
+    })
     return this.balance(fromJid)
   }
 
@@ -599,24 +738,17 @@ export class EconomyStore {
     if (!success) {
       const penalty = Math.min(this.balance(thiefJid).wallet, 35 + Math.floor(Math.random() * 66))
       if (penalty > 0) {
-        this.db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(penalty, thiefJid)
-        this.ledger(thiefJid, 'rob_penalty', -penalty, victimJid)
+        try { this.applyAtomicWallet([{ userJid: thiefJid, walletDelta: -penalty, kind: 'rob_penalty', counterparty: victimJid }]) }
+        catch { return { ok: true as const, success: false, amount: 0, reason: 'failed' as const } }
       }
       return { ok: true as const, success: false, amount: penalty, reason: 'failed' as const }
     }
 
     const amount = Math.max(20, Math.min(800, Math.floor(victim.wallet * (0.05 + Math.random() * 0.2))))
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(amount, victimJid)
-      this.db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(amount, thiefJid)
-      this.ledger(thiefJid, 'rob_gain', amount, victimJid)
-      this.ledger(victimJid, 'rob_loss', -amount, thiefJid)
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+    this.applyAtomicWallet([
+      { userJid: victimJid, walletDelta: -amount, kind: 'rob_loss', counterparty: thiefJid },
+      { userJid: thiefJid, walletDelta: amount, kind: 'rob_gain', counterparty: victimJid },
+    ])
     return { ok: true as const, success: true, amount, reason: 'success' as const }
   }
 
@@ -661,24 +793,45 @@ export class EconomyStore {
   }
 
   purchase(userJid: string, price: number, kind: string, durationMs: number, metadata?: Record<string, unknown>) {
-    this.ensureUser(userJid)
-    const current = this.balance(userJid)
-    if (current.bank + current.wallet < price) throw new Error(`Necesitas ${price.toLocaleString()} ${COIN_SYMBOL}.`)
-    this.db.exec('BEGIN IMMEDIATE')
+    const value = Math.floor(price)
+    if (!Number.isFinite(value) || value <= 0) throw new Error('El precio del producto no es válido.')
+    if (!Number.isFinite(durationMs) || durationMs <= 0) throw new Error('La duración del producto no es válida.')
+    this.ensureWalletUser(userJid)
+
+    // El split wallet/bank se calcula leyendo el saldo dentro del mismo
+    // BEGIN IMMEDIATE que debita; applyAtomicWallet se une a esa
+    // transacción y su guarda impide sobregirar cualquier bucket.
+    let walletUse = 0
+    let bankUse = 0
+    this.withWalletTransaction(() => {
+      const row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet?: number; bank?: number } | undefined
+      const wallet = int(row?.wallet)
+      const bank = int(row?.bank)
+      if (wallet + bank < value) throw new Error(`Necesitas ${value.toLocaleString()} ${COIN_SYMBOL}.`)
+      walletUse = Math.min(wallet, value)
+      bankUse = value - walletUse
+      this.applyAtomicWallet([
+        { userJid, walletDelta: -walletUse, bankDelta: -bankUse, kind: 'purchase', note: kind },
+      ])
+    })
+
+    // El entitlement vive en la DB local (en subbots, el bridge lo redirige
+    // a la del main), fuera de la transacción global ya confirmada. Si el
+    // grant falla, se reembolsa atómicamente el split exacto debitado.
+    let expiresAt: number
     try {
-      let remaining = price
-      const walletUse = Math.min(current.wallet, remaining)
-      remaining -= walletUse
-      const bankUse = remaining
-      this.db.prepare('UPDATE economy_users SET wallet = wallet - ?, bank = bank - ? WHERE user_jid = ?').run(walletUse, bankUse, userJid)
-      this.ledger(userJid, 'purchase', -price, undefined, kind)
-      const expiresAt = this.grantEntitlement(userJid, kind, durationMs, metadata)
-      this.db.exec('COMMIT')
-      return { expiresAt, balance: this.balance(userJid) }
+      expiresAt = this.grantEntitlement(userJid, kind, durationMs, metadata)
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      try {
+        this.applyAtomicWallet([
+          { userJid, walletDelta: walletUse, bankDelta: bankUse, kind: 'purchase_refund', note: `failed_entitlement:${kind}` },
+        ])
+      } catch (refundError) {
+        throw new Error(`La compra no pudo registrar el acceso y el reembolso automático falló: ${refundError instanceof Error ? refundError.message : String(refundError)}`)
+      }
       throw error
     }
+    return { expiresAt, balance: this.balance(userJid) }
   }
 
   getGroupPolicy(groupJid: string): GroupPolicy {

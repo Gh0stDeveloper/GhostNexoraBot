@@ -3,12 +3,21 @@ import { economy, COIN_SYMBOL } from './economy.js'
 const db = economy.db
 const now = () => Date.now()
 
+function withTx<T>(fn: () => T): T {
+  if ((db as unknown as { isTransaction?: boolean }).isTransaction) return fn()
+  db.exec('BEGIN IMMEDIATE')
+  try { const r = fn(); db.exec('COMMIT'); return r }
+  catch (e) { try { db.exec('ROLLBACK') } catch {} throw e }
+}
+
 function walletDebit(userJid: string, amount: number, kind: string, note?: string) {
   const value = Math.floor(amount)
   if (value <= 0) throw new Error('Cantidad inválida.')
-  const balance = economy.balance(userJid)
-  if (balance.wallet < value) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} ${COIN_SYMBOL} en la cartera.`)
-  db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(value, userJid)
+  economy.balance(userJid)
+  const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+    SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+    WHERE user_jid = ? AND wallet >= ?`).run(value, userJid, value)
+  if (Number(debited.changes) !== 1) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} ${COIN_SYMBOL} en la cartera.`)
   db.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, note, created_at) VALUES(?, ?, ?, ?, ?)')
     .run(userJid, kind, -value, note ?? null, now())
   economy.recordGlobalLedger(userJid, kind, -value, undefined, note)
@@ -17,7 +26,8 @@ function walletDebit(userJid: string, amount: number, kind: string, note?: strin
 function walletCredit(userJid: string, amount: number, kind: string, note?: string) {
   const value = Math.max(0, Math.floor(amount))
   economy.balance(userJid)
-  db.prepare('UPDATE economy_users SET wallet = wallet + ? WHERE user_jid = ?').run(value, userJid)
+  db.prepare(`UPDATE global_wallet.global_economy_users
+    SET wallet = wallet + ?, updated_at = unixepoch('subsec') * 1000 WHERE user_jid = ?`).run(value, userJid)
   db.prepare('INSERT INTO economy_ledger(user_jid, kind, amount, note, created_at) VALUES(?, ?, ?, ?, ?)')
     .run(userJid, kind, value, note ?? null, now())
   economy.recordGlobalLedger(userJid, kind, value, undefined, note)
@@ -147,12 +157,15 @@ export const advancedEconomy = {
   startInvestment(userJid: string, amount: number, hours = 6) {
     if (this.investment(userJid)) throw new Error('Ya tienes una inversión activa. Usa .invest status o .invest collect.')
     const safeHours = Math.max(1, Math.min(24, Math.floor(hours)))
-    walletDebit(userJid, amount, 'investment_open')
     const rate = -15 + Math.floor(Math.random() * 51)
     const returnAmount = Math.max(1, Math.floor(amount * (1 + rate / 100)))
     const maturesAt = now() + safeHours * 60 * 60_000
-    const result = db.prepare(`INSERT INTO economy_investments(user_jid, principal, return_amount, started_at, matures_at)
-      VALUES(?, ?, ?, ?, ?)`).run(userJid, Math.floor(amount), returnAmount, now(), maturesAt)
+    const result = withTx(() => {
+      if (this.investment(userJid)) throw new Error('Ya tienes una inversión activa. Usa .invest status o .invest collect.')
+      walletDebit(userJid, amount, 'investment_open')
+      return db.prepare(`INSERT INTO economy_investments(user_jid, principal, return_amount, started_at, matures_at)
+        VALUES(?, ?, ?, ?, ?)`).run(userJid, Math.floor(amount), returnAmount, now(), maturesAt)
+    })
     return { id: Number(result.lastInsertRowid), amount: Math.floor(amount), returnAmount, rate, maturesAt, hours: safeHours }
   },
 
@@ -160,15 +173,11 @@ export const advancedEconomy = {
     const item = this.investment(userJid)
     if (!item) throw new Error('No tienes una inversión activa.')
     if (item.maturesAt > now()) return { ok: false as const, remaining: item.maturesAt - now(), item }
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      db.prepare(`UPDATE economy_investments SET status = 'collected' WHERE id = ?`).run(item.id)
+    withTx(() => {
+      const claimed = db.prepare(`UPDATE economy_investments SET status = 'collected' WHERE id = ? AND status = 'active'`).run(item.id)
+      if (Number(claimed.changes) !== 1) throw new Error('No tienes una inversión activa.')
       walletCredit(userJid, item.returnAmount, 'investment_collect', `investment:${item.id}`)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+    })
     return { ok: true as const, item, profit: item.returnAmount - item.principal, balance: economy.balance(userJid) }
   },
 
@@ -183,11 +192,14 @@ export const advancedEconomy = {
     const rates: Record<number, number> = { 3: 3, 6: 7, 9: 12, 12: 18 }
     const rate = rates[days]
     if (!rate) throw new Error('Los plazos disponibles son 3, 6, 9 o 12 días.')
-    walletDebit(userJid, amount, 'cda_open')
     const returnAmount = Math.floor(amount * (1 + rate / 100))
     const maturesAt = now() + days * 86400_000
-    const result = db.prepare(`INSERT INTO economy_cda(user_jid, principal, return_amount, term_days, started_at, matures_at)
-      VALUES(?, ?, ?, ?, ?, ?)`).run(userJid, Math.floor(amount), returnAmount, days, now(), maturesAt)
+    const result = withTx(() => {
+      if (this.cda(userJid)) throw new Error('Ya tienes un plazo fijo activo.')
+      walletDebit(userJid, amount, 'cda_open')
+      return db.prepare(`INSERT INTO economy_cda(user_jid, principal, return_amount, term_days, started_at, matures_at)
+        VALUES(?, ?, ?, ?, ?, ?)`).run(userJid, Math.floor(amount), returnAmount, days, now(), maturesAt)
+    })
     return { id: Number(result.lastInsertRowid), amount: Math.floor(amount), returnAmount, rate, days, maturesAt }
   },
 
@@ -195,8 +207,11 @@ export const advancedEconomy = {
     const item = this.cda(userJid)
     if (!item) throw new Error('No tienes un plazo fijo activo.')
     if (item.maturesAt > now()) return { ok: false as const, remaining: item.maturesAt - now(), item }
-    db.prepare(`UPDATE economy_cda SET status = 'collected' WHERE id = ?`).run(item.id)
-    walletCredit(userJid, item.returnAmount, 'cda_collect', `cda:${item.id}`)
+    withTx(() => {
+      const claimed = db.prepare(`UPDATE economy_cda SET status = 'collected' WHERE id = ? AND status = 'active'`).run(item.id)
+      if (Number(claimed.changes) !== 1) throw new Error('No tienes un plazo fijo activo.')
+      walletCredit(userJid, item.returnAmount, 'cda_collect', `cda:${item.id}`)
+    })
     return { ok: true as const, item, balance: economy.balance(userJid) }
   },
 
@@ -204,8 +219,11 @@ export const advancedEconomy = {
     const item = this.cda(userJid)
     if (!item) throw new Error('No tienes un plazo fijo activo.')
     const refund = Math.max(1, Math.floor(item.principal * 0.92))
-    db.prepare(`UPDATE economy_cda SET status = 'cancelled' WHERE id = ?`).run(item.id)
-    walletCredit(userJid, refund, 'cda_cancel', `cda:${item.id}`)
+    withTx(() => {
+      const claimed = db.prepare(`UPDATE economy_cda SET status = 'cancelled' WHERE id = ? AND status = 'active'`).run(item.id)
+      if (Number(claimed.changes) !== 1) throw new Error('No tienes un plazo fijo activo.')
+      walletCredit(userJid, refund, 'cda_cancel', `cda:${item.id}`)
+    })
     return { item, refund, penalty: item.principal - refund, balance: economy.balance(userJid) }
   },
 
@@ -223,9 +241,12 @@ export const advancedEconomy = {
     if (value < 100 || value > maxLoan) throw new Error(`Puedes pedir entre 100 y ${maxLoan.toLocaleString('es-MX')} ${COIN_SYMBOL}.`)
     const due = Math.ceil(value * 1.12)
     const dueAt = now() + 7 * 86400_000
-    db.prepare(`INSERT INTO economy_bank_loans(user_jid, principal, balance_due, created_at, due_at) VALUES(?, ?, ?, ?, ?)`)
-      .run(userJid, value, due, now(), dueAt)
-    walletCredit(userJid, value, 'bank_loan')
+    withTx(() => {
+      if (this.bankLoan(userJid)) throw new Error('Ya tienes un préstamo bancario activo.')
+      db.prepare(`INSERT INTO economy_bank_loans(user_jid, principal, balance_due, created_at, due_at) VALUES(?, ?, ?, ?, ?)`)
+        .run(userJid, value, due, now(), dueAt)
+      walletCredit(userJid, value, 'bank_loan')
+    })
     return { amount: value, due, dueAt, maxLoan, balance: economy.balance(userJid) }
   },
 
@@ -234,10 +255,13 @@ export const advancedEconomy = {
     const rate = Math.max(0, Math.min(25, Math.floor(interestPercent)))
     const value = Math.floor(amount)
     if (value < 50) throw new Error(`El préstamo mínimo es 50 ${COIN_SYMBOL}.`)
-    economy.transfer(lenderJid, borrowerJid, value)
     const due = Math.ceil(value * (1 + rate / 100))
-    const result = db.prepare(`INSERT INTO economy_peer_loans(lender_jid, borrower_jid, principal, balance_due, interest_bp, created_at)
-      VALUES(?, ?, ?, ?, ?, ?)`).run(lenderJid, borrowerJid, value, due, rate * 100, now())
+    const result = withTx(() => {
+      walletDebit(lenderJid, value, 'peer_loan_out', borrowerJid)
+      walletCredit(borrowerJid, value, 'peer_loan_in', lenderJid)
+      return db.prepare(`INSERT INTO economy_peer_loans(lender_jid, borrower_jid, principal, balance_due, interest_bp, created_at)
+        VALUES(?, ?, ?, ?, ?, ?)`).run(lenderJid, borrowerJid, value, due, rate * 100, now())
+    })
     return { id: Number(result.lastInsertRowid), amount: value, due, rate }
   },
 
@@ -259,14 +283,17 @@ export const advancedEconomy = {
     const wanted = requestedAmount && requestedAmount > 0 ? Math.floor(requestedAmount) : target.due
     const amount = Math.min(wanted, target.due, wallet)
     if (amount <= 0) throw new Error('No tienes saldo en la cartera para pagar la deuda.')
-    walletDebit(userJid, amount, 'debt_payment', `${target.type}:${target.id}`)
-    const remaining = target.due - amount
-    if (target.type === 'bank') {
-      db.prepare(`UPDATE economy_bank_loans SET balance_due = ?, status = ? WHERE id = ?`).run(remaining, remaining <= 0 ? 'paid' : 'active', target.id)
-    } else {
-      db.prepare(`UPDATE economy_peer_loans SET balance_due = ?, status = ? WHERE id = ?`).run(remaining, remaining <= 0 ? 'paid' : 'active', target.id)
-      walletCredit(target.lenderJid!, amount, 'peer_loan_payment', `loan:${target.id}`)
-    }
+    const remaining = withTx(() => {
+      const table = target.type === 'bank' ? 'economy_bank_loans' : 'economy_peer_loans'
+      const claimed = db.prepare(`UPDATE ${table} SET balance_due = balance_due - ? WHERE id = ? AND status = 'active' AND balance_due >= ?`)
+        .run(amount, target.id, amount)
+      if (Number(claimed.changes) !== 1) throw new Error('La deuda cambió durante el pago. Inténtalo de nuevo.')
+      walletDebit(userJid, amount, 'debt_payment', `${target.type}:${target.id}`)
+      const row = db.prepare(`SELECT balance_due AS due FROM ${table} WHERE id = ?`).get(target.id) as { due: number }
+      if (Number(row.due) <= 0) db.prepare(`UPDATE ${table} SET status = 'paid' WHERE id = ?`).run(target.id)
+      if (target.type === 'peer') walletCredit(target.lenderJid!, amount, 'peer_loan_payment', `loan:${target.id}`)
+      return Number(row.due)
+    })
     return { type: target.type, amount, remaining, lenderJid: target.type === 'peer' ? target.lenderJid : undefined, balance: economy.balance(userJid) }
   },
 }

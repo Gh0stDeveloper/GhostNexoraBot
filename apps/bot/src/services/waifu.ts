@@ -279,7 +279,10 @@ export function claimCurrentWaifu(userJid: string) {
   try {
     const recheck = db.prepare('SELECT owner_jid FROM waifu_claims WHERE character_id = ?').get(roll.characterId)
     if (recheck) throw new Error('Otro usuario reclamó ese personaje antes que tú.')
-    db.prepare('UPDATE economy_users SET wallet = wallet - ? WHERE user_jid = ?').run(roll.claimPrice, userJid)
+    const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+      SET wallet = wallet - ?, updated_at = unixepoch('subsec') * 1000
+      WHERE user_jid = ? AND wallet >= ?`).run(roll.claimPrice, userJid, roll.claimPrice)
+    if (Number(debited.changes) !== 1) throw new Error(`Necesitas ${roll.claimPrice.toLocaleString('es-MX')} ${COIN_SYMBOL} en la cartera. Retira del banco con .withdraw si hace falta.`)
     db.prepare(`INSERT INTO waifu_claims(
       character_id, owner_jid, name, name_kanji, image_url, source_url, favorites,
       rarity, value, claim_price, claimed_at

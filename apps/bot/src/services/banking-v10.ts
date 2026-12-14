@@ -236,8 +236,9 @@ function debitFunds(userJid: string, requested: number) {
   if (amount <= 0) throw new Error('No tienes NXC disponibles para realizar el pago.')
   const walletUse = Math.min(balance.wallet, amount)
   const bankUse = amount - walletUse
-  db.prepare('UPDATE global_economy_users SET wallet = wallet - ?, bank = bank - ?, updated_at = ? WHERE user_jid = ?')
-    .run(walletUse, bankUse, now(), userJid)
+  const debited = db.prepare('UPDATE global_economy_users SET wallet = wallet - ?, bank = bank - ?, updated_at = ? WHERE user_jid = ? AND wallet >= ? AND bank >= ?')
+    .run(walletUse, bankUse, now(), userJid, walletUse, bankUse)
+  if (Number(debited.changes) !== 1) throw new Error('No tienes NXC disponibles para realizar el pago.')
   return { amount, walletUse, bankUse }
 }
 

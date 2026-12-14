@@ -172,7 +172,10 @@ function debitNoTx(userJid: string, amount: number, reason: string) {
   if (balance.total < value) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} NXC.`)
   const walletUse = Math.min(balance.wallet, value)
   const bankUse = value - walletUse
-  db.prepare('UPDATE economy_users SET wallet = wallet - ?, bank = bank - ? WHERE user_jid = ?').run(walletUse, bankUse, userJid)
+  const debited = db.prepare(`UPDATE global_wallet.global_economy_users
+    SET wallet = wallet - ?, bank = bank - ?, updated_at = unixepoch('subsec') * 1000
+    WHERE user_jid = ? AND wallet >= ? AND bank >= ?`).run(walletUse, bankUse, userJid, walletUse, bankUse)
+  if (Number(debited.changes) !== 1) throw new Error(`Necesitas ${value.toLocaleString('es-MX')} NXC.`)
   ledger(userJid, reason, -value)
 }
 

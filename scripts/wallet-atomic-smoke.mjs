@@ -18,8 +18,7 @@ delete process.env.NEXORA_INSTANCE_ROLE
 delete process.env.NEXORA_GLOBAL_ECONOMY_DB
 
 const { economy } = await import('../apps/bot/dist/services/economy.js')
-const { installAtomicWalletBridge } = await import('../apps/bot/dist/services/wallet-atomic.js')
-installAtomicWalletBridge()
+// Atomicity is native in EconomyStore now (no bridge): this also covers Termux entrypoints.
 
 const sender = '5215559000001@s.whatsapp.net'
 const receiverA = '5215559000002@s.whatsapp.net'
@@ -30,8 +29,6 @@ economy.walletDb.prepare('UPDATE global_economy_users SET wallet = 250, bank = 0
 
 const childCode = String.raw`
   const { economy } = await import(${JSON.stringify(path.join(root, 'apps/bot/dist/services/economy.js'))});
-  const { installAtomicWalletBridge } = await import(${JSON.stringify(path.join(root, 'apps/bot/dist/services/wallet-atomic.js'))});
-  installAtomicWalletBridge();
   try {
     economy.transfer(process.env.FROM_JID, process.env.TO_JID, 4000);
     process.exit(0);
