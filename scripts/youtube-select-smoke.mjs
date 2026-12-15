@@ -29,7 +29,7 @@ for (const expected of [
   'Audio como documento',
   'VIDEO NORMAL',
   'VIDEO COMO DOCUMENTO',
-  'document: { url: result.filePath }',
+  'document: { url: file.filePath }',
   'Video ${quality}p',
 ]) {
   assert.equal(youtubeSource.includes(expected), true, `YouTube select flow missing: ${expected}`)
@@ -51,3 +51,4 @@ assert.equal(youtubeSource.includes("text: '🎵 Audio'"), false, 'search carous
 assert.equal(youtubeSource.includes("text: '🎬 Video 720p'"), false, 'search carousel must not expose a separate Video button')
 
 console.log('YouTube select-first smoke: OK')
+

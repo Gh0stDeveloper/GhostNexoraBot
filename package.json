@@ -1,6 +1,6 @@
 {
   "name": "ghost-nexora-bot",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Ghost Nexora Bot - multi-platform bot runtime, economy, subbots and Next.js web",
   "workspaces": ["apps/*", "packages/*"],
@@ -47,3 +47,4 @@
     "npm": ">=11.0.0"
   }
 }
+

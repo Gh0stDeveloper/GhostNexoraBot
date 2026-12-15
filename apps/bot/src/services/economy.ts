@@ -516,8 +516,18 @@ export class EconomyStore {
     const stamp = now()
     this.db.prepare('INSERT OR IGNORE INTO economy_local_users(user_jid, last_work, last_rob, profession, created_at) VALUES(?, 0, 0, ?, ?)')
       .run(userJid, DEFAULT_PROFESSION, stamp)
-    this.walletDb.prepare('INSERT OR IGNORE INTO global_economy_users(user_jid, wallet, bank, created_at, updated_at) VALUES(?, ?, 0, ?, ?)')
-      .run(userJid, STARTING_WALLET, stamp, stamp)
+    // Si la conexión local ya tiene una transacción abierta (p. ej. world-v4
+    // credit/spend con BEGIN IMMEDIATE), esa transacción bloquea el archivo
+    // global adjunto y escribir por walletDb esperaría el busy_timeout hasta
+    // fallar con "database is locked". En ese caso se inserta por la misma
+    // conexión local, uniéndose a su transacción.
+    if ((this.db as { isTransaction?: boolean }).isTransaction === true) {
+      this.db.prepare('INSERT OR IGNORE INTO global_wallet.global_economy_users(user_jid, wallet, bank, created_at, updated_at) VALUES(?, ?, 0, ?, ?)')
+        .run(userJid, STARTING_WALLET, stamp, stamp)
+    } else {
+      this.walletDb.prepare('INSERT OR IGNORE INTO global_economy_users(user_jid, wallet, bank, created_at, updated_at) VALUES(?, ?, 0, ?, ?)')
+        .run(userJid, STARTING_WALLET, stamp, stamp)
+    }
   }
 
   private flushPendingLocalLedger() {
@@ -651,7 +661,12 @@ export class EconomyStore {
     let row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number } | undefined
     if (!row) {
       this.ensureWalletUser(userJid)
-      row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+      row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number } | undefined
+      // Si el usuario se creó dentro de una transacción de la conexión local
+      // aún sin commit, walletDb no ve la fila: se lee por la adjunta.
+      if (!row) {
+        row = this.db.prepare('SELECT wallet, bank FROM global_wallet.global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+      }
     }
     return { wallet: int(row.wallet), bank: int(row.bank), total: int(row.wallet) + int(row.bank) }
   }
@@ -887,3 +902,4 @@ export class EconomyStore {
 }
 
 export const economy = new EconomyStore()
+
