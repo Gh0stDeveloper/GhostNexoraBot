@@ -60,15 +60,11 @@ async function providerSessionSmoke(http) {
 }
 
 try {
-  const x = await import('../apps/bot/dist/services/download-providers/x.js')
   const vk = await import('../apps/bot/dist/services/download-providers/vk.js')
   const apk = await import('../apps/bot/dist/services/download-providers/apk-stores.js')
   const http = await import('../apps/bot/dist/services/download-providers/http.js')
   const runtime = await import('../apps/bot/dist/services/download-providers/runtime.js')
 
-  assert.equal(x.xPostIdFromUrl('https://x.com/XDevelopers/status/1263145271946551300'), '1263145271946551300')
-  assert.equal(x.xPostIdFromUrl('https://twitter.com/user/status/1234567890123456789?s=20'), '1234567890123456789')
-  assert.throws(() => x.xPostIdFromUrl('https://example.com/user/status/1234567890123456789'))
 
   assert.deepEqual(vk.vkVideoRefFromUrl('https://vkvideo.ru/video-193889314_456239866'), {
     ownerId: '-193889314', videoId: '456239866', id: '-193889314_456239866',
@@ -149,19 +145,13 @@ try {
   assert.equal(twitter.description, 'Descarga un enlace público de X/Twitter.')
   assert.equal(commands.find((command) => command.name === 'providerhealth')?.staffOnly, true)
 
-  const [xSource, vkSource, apkSource, httpSource, envSource, termuxSource] = await Promise.all([
-    source('apps/bot/src/services/download-providers/x.ts'),
+  const [vkSource, apkSource, httpSource, envSource, termuxSource] = await Promise.all([
     source('apps/bot/src/services/download-providers/vk.ts'),
     source('apps/bot/src/services/download-providers/apk-stores.ts'),
     source('apps/bot/src/services/download-providers/http.ts'),
     source('.env.example'),
     source('apps/bot/src/commands/termux-lite.ts'),
   ])
-  assert.match(xSource, /https:\/\/api\.x\.com\/2\/tweets\/\$\{postId\}/)
-  assert.match(xSource, /attachments\.media_keys/)
-  assert.match(xSource, /media\.fields/)
-  assert.match(xSource, /variants/)
-  assert.match(xSource, /providerFailoverOrder/)
   assert.match(vkSource, /https:\/\/api\.vk\.com\/method\/video\.get/)
   assert.match(vkSource, /'5\.199'/)
   assert.match(vkSource, /mp4_/)

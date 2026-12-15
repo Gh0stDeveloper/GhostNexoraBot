@@ -14,6 +14,7 @@ import type {
 import type { SettingsStore } from './settings.js'
 import type { TranslationValues } from '../i18n/types.js'
 import { assertRequestContextBinding } from './request-context.js'
+import { logger } from '../utils/logger.js'
 
 export type SharedCommandContextInput = {
   request: RequestContext
@@ -159,11 +160,40 @@ function commandTokens(command: Pick<BotCommand, 'name' | 'aliases'>) {
     .filter(Boolean)
 }
 
+export type CommandCollision = { token: string; shadowed: string; winner: string }
+
+/** Tokens registrados por más de un comando distinto (el último gana). */
+export function collectCommandCollisions(commands: readonly BotCommand[]): CommandCollision[] {
+  const owners = new Map<string, BotCommand>()
+  const collisions: CommandCollision[] = []
+  for (const command of commands) {
+    for (const token of commandTokens(command)) {
+      const previous = owners.get(token)
+      if (previous && previous !== command) collisions.push({ token, shadowed: previous.name, winner: command.name })
+      owners.set(token, command)
+    }
+  }
+  return collisions
+}
+
+const warnedCollisionSignatures = new Set<string>()
+
 export class SharedCommandEngine {
   private readonly byName = new Map<string, BotCommand>()
   private readonly neutralNames = new Set<string>()
 
   constructor(commands: readonly BotCommand[], neutralCommands: readonly NeutralBotCommand[] = []) {
+    const collisions = collectCommandCollisions(commands)
+    if (collisions.length) {
+      const signature = `${collisions.length}:${collisions[0].token}:${collisions[collisions.length - 1].token}`
+      if (!warnedCollisionSignatures.has(signature)) {
+        warnedCollisionSignatures.add(signature)
+        logger.warn(
+          { collisionCount: collisions.length, collisions: collisions.slice(0, 20), omitted: Math.max(0, collisions.length - 20) },
+          'command token collisions: last registration wins',
+        )
+      }
+    }
     for (const command of commands) {
       for (const token of commandTokens(command)) this.byName.set(token, command)
     }

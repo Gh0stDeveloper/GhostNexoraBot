@@ -89,6 +89,15 @@ export const securityCommands: BotCommand[] = [
     },
   },
   {
+    name: 'antispam', aliases: ['anti-spam'], category: 'groups', groupOnly: true, adminOnly: true,
+    description: 'Activa o desactiva el anti-spam (3 advertencias).', usage: 'antispam on|off',
+    async handler(ctx) {
+      const enabled = toggle(ctx.args[0])
+      economy.setGroupPolicy(ctx.chatId, 'antiSpam', enabled)
+      await ctx.reply(`🚦 *ANTI-SPAM*\n━━━━━━━━━━━━━━\nEstado: *${enabled ? 'ON' : 'OFF'}*`)
+    },
+  },
+  {
     name: 'nsfw', aliases: ['adult', 'adultgroup'], category: 'adult', groupOnly: true, adminOnly: true,
     description: 'Permite o bloquea los comandos NSFW únicamente en el grupo actual.', usage: 'nsfw on|off|status',
     async handler(ctx) {

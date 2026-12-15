@@ -220,6 +220,9 @@ jobs:
       - name: Termux Lite profile smoke
         run: node scripts/termux-lite-smoke.mjs
 
+      - name: Command collision smoke
+        run: node scripts/command-collision-smoke.mjs
+
       - name: Local waifu assets smoke
         run: node scripts/waifu-assets-smoke.mjs
 

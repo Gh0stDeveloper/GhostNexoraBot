@@ -98,8 +98,8 @@ export const ownerCommands: BotCommand[] = [
     },
   },
   {
-    name: 'adultmode', aliases: ['adultglobal'], category: 'owner', staffOnly: true,
-    description: 'Activa o desactiva globalmente el módulo 18+.', usage: 'adultmode on|off',
+    name: 'adultglobal', aliases: [], category: 'owner', staffOnly: true,
+    description: 'Activa o desactiva globalmente el módulo 18+.', usage: 'adultglobal on|off',
     async handler(ctx) {
       const enabled = toggle(ctx.args[0])
       await ctx.settings.setAdultEnabled(enabled)

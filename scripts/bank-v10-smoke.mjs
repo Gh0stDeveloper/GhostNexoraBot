@@ -67,7 +67,7 @@ const source = `
   if (delinquent.profile.creditScore >= paid.profile.creditScore) throw new Error('late score mismatch');
 
   const bankCommand = [...commands].reverse().find((command) => command.name === 'bank');
-  if (!bankCommand || !bankCommand.aliases?.includes('loan')) throw new Error('bank command not registered');
+  if (!bankCommand || bankCommand.aliases?.includes('loan') || bankCommand.aliases?.includes('prestamo')) throw new Error('bank must not shadow .loan/.prestamo');
   const minerShop = [...commands].reverse().find((command) => command.name === 'minershop');
   if (!minerShop || !/estilo visual activo/i.test(minerShop.description)) throw new Error('minershop style override missing');
 

@@ -202,7 +202,7 @@ async function bankCommand(ctx: CommandContext) {
 export const bankingV10Commands: NeutralBotCommand[] = [
   {
     name: 'bank',
-    aliases: ['banco', 'loan', 'prestamo', 'credito'],
+    aliases: ['banco', 'credito'],
     category: 'economy',
     description: 'Banco global: crédito, score, mora, pagos, depósitos e historial.',
     usage: 'bank [status|loan <monto>|quote <monto>|pay <monto|all>|score|history|deposit <monto>|withdraw <monto>]',
