@@ -26,7 +26,9 @@ const DRIVE_ID = '[a-zA-Z0-9_-]+'
  * carpeta. Cubre las variantes que comparte la app móvil
  * (/drive/mobile/folders/<id>), la web (/drive/folders/<id>,
  * /drive/u/0/folders/<id>), archivos (/file/d/<id>/view, /open?id=<id>,
- * /uc?id=<id>) y documentos de Google (/document/d/<id>, etc.).
+ * /uc?id=<id>), documentos de Google (/document/d/<id>, etc.) y enlaces
+ * directos de descarga (drive.usercontent.google.com/uc?id=<id>&
+ * export=download y su variante /download?id=<id>).
  */
 export function parseGoogleDriveLink(input: string): GoogleDriveLink | null {
   let url: URL
@@ -35,7 +37,7 @@ export function parseGoogleDriveLink(input: string): GoogleDriveLink | null {
   } catch {
     return null
   }
-  if (!['drive.google.com', 'docs.google.com'].includes(url.hostname)) return null
+  if (!['drive.google.com', 'docs.google.com', 'drive.usercontent.google.com'].includes(url.hostname)) return null
 
   const folderPath = url.pathname.match(new RegExp(`/folders/(${DRIVE_ID})`))
   if (folderPath) return { kind: 'folder', id: folderPath[1] }

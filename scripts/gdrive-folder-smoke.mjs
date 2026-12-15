@@ -42,6 +42,19 @@ assert.deepEqual(
   parseGoogleDriveLink('https://docs.google.com/document/d/DOC123/edit'),
   { kind: 'file', id: 'DOC123' },
 )
+// Enlaces directos de descarga de drive.usercontent.google.com.
+assert.deepEqual(
+  parseGoogleDriveLink('https://drive.usercontent.google.com/uc?id=FILE123&export=download'),
+  { kind: 'file', id: 'FILE123' },
+)
+assert.deepEqual(
+  parseGoogleDriveLink('https://drive.usercontent.google.com/download?id=FILE123&export=download&confirm=t'),
+  { kind: 'file', id: 'FILE123' },
+)
+assert.deepEqual(
+  parseGoogleDriveLink('https://drive.google.com/uc?id=FILE123&export=download'),
+  { kind: 'file', id: 'FILE123' },
+)
 assert.equal(parseGoogleDriveLink('https://example.com/drive/folders/ABC123'), null)
 assert.equal(parseGoogleDriveLink('no es una url'), null)
 
