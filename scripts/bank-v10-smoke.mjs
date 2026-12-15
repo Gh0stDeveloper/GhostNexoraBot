@@ -28,7 +28,16 @@ const source = `
   const merged = economy.balance(canonical);
   if (merged.wallet !== 0 || merged.bank !== 750 || merged.total !== 750) throw new Error('identity merge created invalid balance');
 
-  economy.walletDb.prepare('UPDATE global_economy_users SET wallet = -240, bank = 735890 WHERE user_jid = ?').run(canonical);
+  // Saldo negativo legado: se simula sin el trigger anti-negativo (que hoy
+  // aborta cualquier débito que empeore wallet/bank) y se restaura enseguida.
+  const noNegativeTrigger = economy.walletDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'gn_wallet_no_negative_update'").get();
+  if (!noNegativeTrigger?.sql) throw new Error('anti-negative trigger missing');
+  economy.walletDb.exec('DROP TRIGGER gn_wallet_no_negative_update');
+  try {
+    economy.walletDb.prepare('UPDATE global_economy_users SET wallet = -240, bank = 735890 WHERE user_jid = ?').run(canonical);
+  } finally {
+    economy.walletDb.exec(noNegativeTrigger.sql);
+  }
   const repairedCount = repairNegativeEconomyBalances();
   const repaired = economy.balance(canonical);
   if (repairedCount < 1 || repaired.wallet !== 0 || repaired.bank !== 735650 || repaired.total !== 735650) throw new Error('negative balance repair mismatch');
