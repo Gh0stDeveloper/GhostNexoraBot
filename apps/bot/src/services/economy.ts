@@ -661,7 +661,12 @@ export class EconomyStore {
     let row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number } | undefined
     if (!row) {
       this.ensureWalletUser(userJid)
-      row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+      row = this.walletDb.prepare('SELECT wallet, bank FROM global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number } | undefined
+      // Si el usuario se creó dentro de una transacción de la conexión local
+      // aún sin commit, walletDb no ve la fila: se lee por la adjunta.
+      if (!row) {
+        row = this.db.prepare('SELECT wallet, bank FROM global_wallet.global_economy_users WHERE user_jid = ?').get(userJid) as { wallet: number; bank: number }
+      }
     }
     return { wallet: int(row.wallet), bank: int(row.bank), total: int(row.wallet) + int(row.bank) }
   }
