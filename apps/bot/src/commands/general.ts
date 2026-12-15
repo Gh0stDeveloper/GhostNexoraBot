@@ -72,7 +72,7 @@ export const generalCommands: NeutralBotCommand[] = [
 ╭─〔 🛡️ *STAFF DEL BOT* 〕
 │ ${p}system · ${p}speedtest · ${p}status
 │ ${p}botadmins · ${p}suggestions
-│ ${p}adultmode on|off
+│ ${p}adultglobal on|off
 │ ${p}privategrant @user [30d|permanent]
 │ ${p}privaterevoke @user · ${p}privatestatus @user
 │ ${p}privateusers

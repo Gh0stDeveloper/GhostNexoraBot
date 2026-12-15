@@ -103,8 +103,11 @@ const snippet = `
     'xvideos','xnxx','pornhub','adultselect','adultdl'
   ]) expectOne(name);
 
-  if (byRoute.has('apk')) throw new Error('global .apk route must be retired; use a provider-specific command');
-  if (byRoute.has('apkdl')) throw new Error('global .apkdl route must be retired; use provider-specific download commands');
+  for (const name of ['apk','apkdl','apkinfo','officialapkdl','officialapkinfo','happymodinfo','antispam']) expectOne(name);
+  expectRoute('appdl', 'apkdl');
+  expectRoute('appinfo', 'apkinfo');
+  expectRoute('webapkdl', 'officialapkdl');
+  expectRoute('hminfo', 'happymodinfo');
 
   expectRoute('tt', 'tiktok');
   expectRoute('ttselect', 'tiktokselect');

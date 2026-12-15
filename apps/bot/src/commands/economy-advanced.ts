@@ -110,21 +110,6 @@ export const advancedEconomyCommands: BotCommand[] = [
     },
   },
   {
-    name: 'loan', aliases: ['prestamo'], category: 'economy', description: 'Solicita un préstamo al banco.', usage: 'loan <monto>|status',
-    async handler(ctx) {
-      const action = (ctx.args[0] ?? 'status').toLowerCase()
-      if (action === 'status') {
-        const debts = advancedEconomy.debts(ctx.sender)
-        const bank = debts.bank
-        const peerTotal = debts.peers.reduce((sum, item) => sum + item.balanceDue, 0)
-        await ctx.reply(`🏦 *CENTRO DE DEUDAS*\n━━━━━━━━━━━━━━\nBanco: *${fmt(bank?.balanceDue ?? 0)}*\nPréstamos de usuarios: *${fmt(peerTotal)}*\nTotal: *${fmt((bank?.balanceDue ?? 0) + peerTotal)}*`)
-        return
-      }
-      const result = advancedEconomy.requestBankLoan(ctx.sender, amount(ctx.args[0]))
-      await ctx.reply(`🏦 *PRÉSTAMO APROBADO*\n━━━━━━━━━━━━━━\nRecibiste: *${fmt(result.amount)}*\nDebes devolver: *${fmt(result.due)}*\nInterés: 12%\nVencimiento: ${new Date(result.dueAt).toLocaleString('es-MX')}`)
-    },
-  },
-  {
     name: 'paydebt', aliases: ['pagardeuda'], category: 'economy', description: 'Paga la deuda bancaria o el préstamo más antiguo.', usage: 'paydebt [monto|all]',
     async handler(ctx) {
       const arg = ctx.args[0]?.toLowerCase()

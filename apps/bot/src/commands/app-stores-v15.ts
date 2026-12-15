@@ -440,17 +440,52 @@ async function downloadHappyMod(ctx: LegacyCompatibleCommandContext) {
   } finally { await result.cleanup() }
 }
 
+// Compat: comandos genéricos anunciados (.apkdl/.apkinfo/.officialapk*) con una
+// sola definición, despachando por prefijo de token a la tienda dueña.
+async function compatInfo(ctx: LegacyCompatibleCommandContext, officialOnly: boolean) {
+  const token = (ctx.args[0] ?? '').trim()
+  if (!token) throw new Error(`Usa primero ${ctx.prefix}apk <aplicación> o una tienda: ${ctx.prefix}uptodown, ${ctx.prefix}liteapks, ${ctx.prefix}aptoide, ${ctx.prefix}happymod.`)
+  if (token.startsWith('ud_') || token.startsWith('la_')) {
+    const item = getWebItem(token)
+    await ctx.reply([`📦 *${item.name}*`, item.version ? `Versión: ${item.version}` : '', item.sizeLabel ? `Peso: ${item.sizeLabel}` : '', item.summary ?? '', `Descargar: ${ctx.prefix}apkdl ${item.token}`].filter(Boolean).join('\n'))
+    return
+  }
+  if (officialOnly) throw new Error(`Ese resultado no es de una tienda oficial. Usa ${ctx.prefix}apkinfo ${token}.`)
+  if (token.startsWith('hm_')) {
+    const item = getHappyModItem(token)
+    await ctx.reply([`🧩 *${item.name}*`, item.version ? `Versión: ${item.version}` : '', item.sizeLabel ? `Peso: ${item.sizeLabel}` : '', item.url || '', `Descargar: ${ctx.prefix}apkdl ${item.token}`].filter(Boolean).join('\n'))
+    return
+  }
+  ctx.args = [token]
+  await selectAptoide(ctx)
+}
+
+async function compatDownload(ctx: LegacyCompatibleCommandContext, officialOnly: boolean) {
+  const token = (ctx.args[0] ?? '').trim()
+  if (!token) throw new Error(`Usa primero ${ctx.prefix}apk <aplicación> o una tienda: ${ctx.prefix}uptodown, ${ctx.prefix}liteapks, ${ctx.prefix}aptoide, ${ctx.prefix}happymod.`)
+  if (token.startsWith('ud_')) return downloadWebStore(ctx, 'uptodown', token)
+  if (token.startsWith('la_')) return downloadWebStore(ctx, 'liteapks', token)
+  if (officialOnly) throw new Error(`Ese resultado no es de una tienda oficial. Usa ${ctx.prefix}apkdl ${token}.`)
+  if (token.startsWith('hm_')) { ctx.args = [token]; return downloadHappyMod(ctx) }
+  ctx.args = [token]
+  return downloadAptoide(ctx)
+}
+
 export const appStoresV15Commands: BotCommand[] = [
-  { name: 'uptodown', aliases: ['upto', 'udown'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en Uptodown.', usage: 'uptodown <aplicación>', handler: (ctx) => showWebStore(ctx, 'uptodown', requireQuery(ctx, 'uptodown')) },
+  { name: 'uptodown', aliases: ['upto', 'udown', 'uptodownapk'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en Uptodown.', usage: 'uptodown <aplicación>', handler: (ctx) => showWebStore(ctx, 'uptodown', requireQuery(ctx, 'uptodown')) },
   { name: 'uptodownselect', aliases: [], category: 'downloads', description: 'Selecciona un resultado de Uptodown.', handler: (ctx) => selectWebStore(ctx, 'uptodown') },
   { name: 'uptodowndl', aliases: ['uddl'], category: 'downloads', description: 'Descarga un resultado seleccionado de Uptodown.', handler: (ctx) => downloadWebStore(ctx, 'uptodown', ctx.args[0] ?? '') },
   { name: 'liteapks', aliases: ['liteapk', 'lapks'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en LiteAPKS.', usage: 'liteapks <aplicación>', handler: (ctx) => showWebStore(ctx, 'liteapks', requireQuery(ctx, 'liteapks')) },
   { name: 'liteapksselect', aliases: [], category: 'downloads', description: 'Selecciona un resultado de LiteAPKS.', handler: (ctx) => selectWebStore(ctx, 'liteapks') },
   { name: 'liteapksdl', aliases: ['ladl'], category: 'downloads', description: 'Descarga un resultado seleccionado de LiteAPKS.', handler: (ctx) => downloadWebStore(ctx, 'liteapks', ctx.args[0] ?? '') },
-  { name: 'aptoide', aliases: ['apt'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en Aptoide.', usage: 'aptoide <aplicación>', handler: (ctx) => showAptoide(ctx, requireQuery(ctx, 'aptoide')) },
+  { name: 'aptoide', aliases: ['apt', 'aptoidesearch', 'androidforever'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en Aptoide.', usage: 'aptoide <aplicación>', handler: (ctx) => showAptoide(ctx, requireQuery(ctx, 'aptoide')) },
   { name: 'aptoideselect', aliases: [], category: 'downloads', description: 'Selecciona un resultado de Aptoide.', handler: selectAptoide },
   { name: 'aptoidedl', aliases: ['aptdl'], category: 'downloads', description: 'Descarga un resultado seleccionado de Aptoide.', handler: downloadAptoide },
   { name: 'happymod', aliases: ['hm', 'hmod'], category: 'downloads', description: 'Busca aplicaciones exclusivamente en HappyMod.', usage: 'happymod <aplicación>', handler: (ctx) => showHappyMod(ctx, requireQuery(ctx, 'happymod')) },
   { name: 'happymodselect', aliases: [], category: 'downloads', description: 'Selecciona un resultado de HappyMod.', handler: selectHappyMod },
   { name: 'happymoddl', aliases: ['hmdl'], category: 'downloads', description: 'Descarga un resultado seleccionado de HappyMod.', handler: downloadHappyMod },
+  { name: 'apkdl', aliases: ['appdl', 'apkdownload'], category: 'downloads', description: 'Descarga un resultado APK seleccionado en cualquier tienda.', usage: 'apkdl <token>', handler: (ctx) => compatDownload(ctx, false) },
+  { name: 'apkinfo', aliases: ['appinfo'], category: 'downloads', description: 'Muestra detalles de un resultado APK seleccionado.', usage: 'apkinfo <token>', handler: (ctx) => compatInfo(ctx, false) },
+  { name: 'officialapkdl', aliases: ['webapkdl'], category: 'downloads', description: 'Descarga un resultado de Uptodown o LiteAPKS.', usage: 'officialapkdl <token>', handler: (ctx) => compatDownload(ctx, true) },
+  { name: 'officialapkinfo', aliases: [], category: 'downloads', description: 'Muestra detalles de un resultado de Uptodown o LiteAPKS.', usage: 'officialapkinfo <token>', handler: (ctx) => compatInfo(ctx, true) },
 ]

@@ -127,7 +127,7 @@ async function downloadHappyMod(ctx: LegacyCompatibleCommandContext) {
 export const happyModV19Commands: BotCommand[] = [
   {
     name: 'happymod',
-    aliases: ['hm', 'hmod'],
+    aliases: ['hm', 'hmod', 'happymods', 'happynod'],
     category: 'downloads',
     description: 'Busca aplicaciones exclusivamente en HappyMod.',
     usage: 'happymod <aplicación>',
@@ -154,8 +154,27 @@ export const happyModV19Commands: BotCommand[] = [
     handler: selectHappyMod,
   },
   {
+    name: 'happymodinfo',
+    aliases: ['hminfo', 'hmodinfo'],
+    category: 'downloads',
+    description: 'Muestra detalles de un resultado de HappyMod.',
+    usage: 'happymodinfo <token>',
+    async handler(ctx) {
+      const token = ctx.args[0]
+      if (!token) throw new Error(`Usa primero ${ctx.prefix}happymod <aplicación>.`)
+      const item = getHappyModItem(token)
+      await ctx.reply([
+        `🧩 *${item.name}*`,
+        item.version ? `Versión: ${item.version}` : '',
+        item.sizeLabel ? `Peso: ${item.sizeLabel}` : '',
+        item.url || '',
+        `Descargar: ${ctx.prefix}happymoddl ${item.token}`,
+      ].filter(Boolean).join('\n'))
+    },
+  },
+  {
     name: 'happymoddl',
-    aliases: ['hmdl'],
+    aliases: ['hmdl', 'hmoddl'],
     category: 'downloads',
     description: 'Descarga un resultado seleccionado de HappyMod.',
     handler: downloadHappyMod,

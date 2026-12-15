@@ -42,10 +42,8 @@ import { personalizationCommands } from './personalization.js'
 import { privateAccessCommands } from './private-access.js'
 import { systemCommands } from './system.js'
 import { ownerCommands } from './owner.js'
-import { apkMultisourceCommands } from './apk-multisource.js'
 import { groupAdultModeCommands } from './group-adult-mode.js'
 import { v2Commands } from './v2.js'
-import { adultV2Commands } from './adult-v2.js'
 import { downloadProgressV2Commands } from './downloads-progress-v2.js'
 import { economyFixV2Commands } from './economy-fixes-v2.js'
 import { eromeProgressV2Commands } from './erome-progress-v2.js'
@@ -87,7 +85,6 @@ import { gatoCommands } from './gato.js'
 import { damasCommands } from './damas.js'
 import { bankingV10Commands } from './banking-v10.js'
 import { minershopV10Commands } from './minershop-v10.js'
-import { balanceV10Commands } from './balance-v10.js'
 import { minershopV11Commands } from './minershop-v11.js'
 import { adultMediaV11Commands } from './adult-media-v11.js'
 import { minecraftV12Commands } from './minecraft-v12.js'
@@ -203,10 +200,8 @@ const legacyCommands: BotCommand[] = [
   ...privateAccessCommands,
   ...systemCommands,
   ...ownerCommands,
-  ...apkMultisourceCommands,
   ...groupAdultModeCommands,
   ...registeredV2Commands,
-  ...adultV2Commands,
   ...downloadProgressV2Commands,
   ...eromeProgressV2Commands,
   ...economyFixV2Commands,
@@ -242,7 +237,6 @@ const legacyCommands: BotCommand[] = [
   ...localLlmCommands,
   ...bankingV10Commands,
   ...minershopV10Commands,
-  ...balanceV10Commands,
   ...minershopV11Commands,
   ...adultMediaV11Commands,
   ...minecraftV12Commands,
@@ -264,6 +258,8 @@ export const commands: BotCommand[] = [
   ...automaticResponseCommands,
   ...reactionModeCommands,
   ...happyModV19Commands,
+  // .apk: una sola definición compat (selector de tiendas); el resto legacy sigue filtrado.
+  ...sourceOverrideV7Commands.filter((command) => command.name === 'apk'),
   ...commandSearchCommands,
   ...soundStickerCommands,
   ...messageInspectCommands,
