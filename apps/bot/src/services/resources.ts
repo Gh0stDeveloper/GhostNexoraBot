@@ -7,6 +7,24 @@ import { pipeline } from 'node:stream/promises'
 import { load } from 'cheerio'
 import { config } from '../config.js'
 import { trackedProviderCall } from './provider-health.js'
+import {
+  clearGoogleDriveSelection,
+  formatGoogleDriveFolderList,
+  listGoogleDriveFolder,
+  parseGoogleDriveLink,
+  peekGoogleDriveSelection,
+  rememberGoogleDriveSelection,
+  type GoogleDriveSelectionKey,
+} from './gdrive-folder.js'
+
+export {
+  formatGoogleDriveFolderList,
+  listGoogleDriveFolder,
+  parseGoogleDriveLink,
+  peekGoogleDriveSelection,
+  rememberGoogleDriveSelection,
+} from './gdrive-folder.js'
+export type { GoogleDriveEntry, GoogleDriveFolderListing, GoogleDriveLink } from './gdrive-folder.js'
 
 export type TempDownload = { filePath: string; fileName: string; size: number; contentType: string; cleanup: () => Promise<void> }
 
@@ -108,16 +126,58 @@ export async function downloadGitHubRepo(input: string): Promise<GitHubRepoDownl
   }
 }
 
-function googleDriveId(input: string) {
-  const url = new URL(input)
-  if (!['drive.google.com', 'docs.google.com'].includes(url.hostname)) throw new Error('URL de Google Drive inválida.')
-  return url.pathname.match(/\/d\/([a-zA-Z0-9_-]+)/)?.[1] ?? url.searchParams.get('id')
+export async function downloadGoogleDriveFile(id: string, fallbackName?: string) {
+  return downloadToTemp(
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`,
+    fallbackName?.replace(/[\\/:*?"<>|]/g, '_') || `gdrive-${id}`,
+  )
 }
 
 export async function downloadGoogleDrive(input: string) {
-  const id = googleDriveId(input)
-  if (!id) throw new Error('No pude identificar el ID del archivo de Google Drive.')
-  return downloadToTemp(`https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`, `gdrive-${id}`)
+  const link = parseGoogleDriveLink(input)
+  if (!link) throw new Error('No pude identificar el ID del archivo de Google Drive.')
+  if (link.kind === 'folder') {
+    throw new Error('Ese enlace es una carpeta de Google Drive. Usa el comando de nuevo y elige el número del archivo.')
+  }
+  return downloadGoogleDriveFile(link.id)
+}
+
+/**
+ * Resuelve la respuesta numérica a una lista de carpeta de Drive:
+ * si el número es una subcarpeta, la lista y renueva la selección;
+ * si es un archivo, lo descarga y lo entrega con sendFile.
+ * Devuelve false si el usuario no tiene selección activa (el mensaje
+ * numérico no es para este comando y debe seguir su curso normal).
+ */
+export async function handleGoogleDriveSelection(input: GoogleDriveSelectionKey & {
+  prefix: string
+  selection: number
+  reply: (text: string) => Promise<unknown>
+  sendFile: (file: TempDownload) => Promise<void>
+}): Promise<boolean> {
+  const listing = peekGoogleDriveSelection(input)
+  if (!listing) return false
+
+  const entry = listing.entries[input.selection - 1]
+  if (!entry) {
+    throw new Error(`Elige un número entre 1 y ${listing.entries.length}.`)
+  }
+
+  if (entry.kind === 'folder') {
+    const subListing = await listGoogleDriveFolder(entry.id)
+    rememberGoogleDriveSelection(input, subListing)
+    await input.reply(formatGoogleDriveFolderList(subListing, input.prefix, entry.name))
+    return true
+  }
+
+  clearGoogleDriveSelection(input)
+  const file = await downloadGoogleDriveFile(entry.id, entry.name)
+  try {
+    await input.sendFile(file)
+  } finally {
+    await file.cleanup()
+  }
+  return true
 }
 
 export async function searchFdroid(input: string, limit = 8) {

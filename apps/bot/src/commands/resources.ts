@@ -1,6 +1,18 @@
 import type { BotCommand } from '../types.js'
 import { sendCarousel } from '../services/interactive.js'
-import { downloadFdroidApk, downloadGitHubRepo, downloadGoogleDrive, searchFdroid, searchManga } from '../services/resources.js'
+import {
+  downloadFdroidApk,
+  downloadGitHubRepo,
+  downloadGoogleDrive,
+  formatGoogleDriveFolderList,
+  handleGoogleDriveSelection,
+  listGoogleDriveFolder,
+  parseGoogleDriveLink,
+  rememberGoogleDriveSelection,
+  searchFdroid,
+  searchManga,
+  type TempDownload,
+} from '../services/resources.js'
 import { recordSubbotDownload } from '../services/subbot-metrics.js'
 
 const size = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`
@@ -38,13 +50,48 @@ export const resourceCommands: BotCommand[] = [
     },
   },
   {
-    name: 'gdrive', aliases: ['googledrive', 'drivedl'], category: 'downloads', description: 'Descarga un archivo público de Google Drive.', usage: 'gdrive <url>',
+    name: 'gdrive', aliases: ['googledrive', 'drivedl'], category: 'downloads', description: 'Descarga un archivo público de Google Drive o lista una carpeta para elegir por número.', usage: 'gdrive <url|número>',
     async handler(ctx) {
-      const url = ctx.args[0]; if (!url) throw new Error('Indica un enlace público de Google Drive.')
-      const file = await downloadGoogleDrive(url)
-      try {
+      const input = ctx.args[0]
+      if (!input) throw new Error('Indica un enlace público de Google Drive (archivo o carpeta).')
+
+      const sendFile = async (file: TempDownload) => {
         await ctx.socket.sendMessage(ctx.chatId, { document: { url: file.filePath }, fileName: file.fileName, mimetype: file.contentType, caption: `☁️ Google Drive · ${size(file.size)}` }, { quoted: ctx.message })
         recordSubbotDownload(ctx.instanceId, file.size)
+      }
+
+      // Respaldo de la respuesta numérica suelta (y única vía en
+      // Telegram/Discord): .gdrive 3 elige de la última carpeta listada.
+      if (/^\d{1,3}$/.test(input)) {
+        const handled = await handleGoogleDriveSelection({
+          instanceId: ctx.instanceId,
+          chatId: ctx.chatId,
+          sender: ctx.sender,
+          prefix: ctx.prefix,
+          selection: Number(input),
+          reply: (text) => ctx.reply(text),
+          sendFile,
+        })
+        if (!handled) throw new Error(`No tienes una carpeta de Drive en selección. Primero usa *${ctx.prefix}gdrive <enlace de carpeta>*.`)
+        return
+      }
+
+      const link = parseGoogleDriveLink(input)
+      if (!link) throw new Error('No pude identificar el ID del archivo o carpeta de Google Drive.')
+
+      if (link.kind === 'folder') {
+        const listing = await listGoogleDriveFolder(link.id)
+        rememberGoogleDriveSelection(
+          { instanceId: ctx.instanceId, chatId: ctx.chatId, sender: ctx.sender },
+          listing,
+        )
+        await ctx.reply(formatGoogleDriveFolderList(listing, ctx.prefix))
+        return
+      }
+
+      const file = await downloadGoogleDrive(input)
+      try {
+        await sendFile(file)
       } finally { await file.cleanup() }
     },
   },

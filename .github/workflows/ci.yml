@@ -90,6 +90,9 @@ jobs:
       - name: Private chat silent-block policy smoke
         run: node scripts/private-chat-policy-smoke.mjs
 
+      - name: Google Drive folder listing smoke
+        run: node scripts/gdrive-folder-smoke.mjs
+
       - name: Router category policy smoke
         run: node scripts/router-category-policy-smoke.mjs
 

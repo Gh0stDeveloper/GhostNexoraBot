@@ -23,6 +23,8 @@ import { executionLaneForCommand, executionQueues } from '../services/execution-
 import { currentCorrelationId, withTraceContext } from '../services/trace-context.js'
 import { recordGroupedError } from '../services/error-groups.js'
 import { claimGroupMessage, currentClaimOwnerInstance } from '../services/message-claims.js'
+import { handleGoogleDriveSelection } from '../services/resources.js'
+import { recordSubbotDownload } from '../services/subbot-metrics.js'
 
 function normalizeJid(value?: string | null) {
   if (!value) return ''
@@ -202,6 +204,40 @@ export class CommandRouter {
     }
 
     if (!text.startsWith(prefix)) {
+      // Selección numérica de carpeta de Google Drive (.gdrive <carpeta>):
+      // solo se consume el número si este usuario tiene una selección
+      // activa en este chat; cualquier otro número sigue su curso normal.
+      if (/^\d{1,3}$/.test(text)) {
+        if (isGroup && !community.getGroupSettings(chatId).botEnabled && !isBotStaff && !isSubbotOwner) return false
+        try {
+          const handled = await handleGoogleDriveSelection({
+            instanceId: this.options.instanceId,
+            chatId,
+            sender,
+            prefix,
+            selection: Number(text),
+            reply,
+            sendFile: async (file) => {
+              const caption = file.size >= 1024 ** 3
+                ? `☁️ Google Drive · ${(file.size / 1024 ** 3).toFixed(2)} GB`
+                : `☁️ Google Drive · ${(file.size / 1024 ** 2).toFixed(1)} MB`
+              await localizedSocket.sendMessage(chatId, {
+                document: { url: file.filePath },
+                fileName: file.fileName,
+                mimetype: file.contentType,
+                caption,
+              }, { quoted: message })
+              recordSubbotDownload(this.options.instanceId, file.size)
+            },
+          })
+          if (handled) return true
+        } catch (error) {
+          await reply(`❌ ${error instanceof Error ? error.message : 'No pude descargar ese archivo de Google Drive.'}`)
+          return true
+        }
+        return false
+      }
+
       const response = text.toLowerCase()
       const relationshipResponse = new Map<string, boolean>([
         ['aceptar', true], ['accept', true], ['rechazar', false], ['reject', false],
