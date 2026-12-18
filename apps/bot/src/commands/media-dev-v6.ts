@@ -3,6 +3,9 @@ import { promisify } from 'node:util'
 import type { BotCommand, LegacyCompatibleCommandContext } from '../types.js'
 import { sendCarousel } from '../services/interactive.js'
 import { downloadMessageMedia } from '../utils/message.js'
+import { classifyMegaLink, downloadMegaUp, MegaUpError } from '../services/megaup.js'
+import { recordSubbotDownload } from '../services/subbot-metrics.js'
+import { config } from '../config.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -123,7 +126,45 @@ export const mediaDevV6Commands: BotCommand[] = [
   { name: 'happymod', aliases: ['happymods'], category: 'downloads', description: 'Abre HappyMod como fuente externa.', handler: (ctx) => sourceCommand(ctx, downloadSources.filter((x) => x.id === 'happymod'), '📦 HAPPYMOD') },
   { name: 'liteapks', aliases: ['liteapk'], category: 'downloads', description: 'Abre LiteAPKs como fuente externa.', handler: (ctx) => sourceCommand(ctx, downloadSources.filter((x) => x.id === 'liteapks'), '📦 LITEAPKS') },
   { name: 'uptodown', aliases: ['uptodownapk'], category: 'downloads', description: 'Abre Uptodown.', handler: (ctx) => sourceCommand(ctx, downloadSources.filter((x) => x.id === 'uptodown'), '📱 UPTODOWN') },
-  { name: 'mega', aliases: ['megadl'], category: 'downloads', description: 'Abre MEGA o busca un enlace compartido.', async handler(ctx) { const url = ctx.args[0]; if (url && /^https?:\/\/[^\s]+$/i.test(url)) { await ctx.socket.sendMessage(ctx.chatId, { text: `☁️ *MEGA*\n${url}` }, { quoted: ctx.message }); return } await sourceCommand(ctx, downloadSources.filter((x) => x.id === 'mega'), '☁️ MEGA') } },
+  { name: 'mega', aliases: ['megadl', 'megaup'], category: 'downloads', description: 'Descarga un archivo desde MegaUp.', usage: 'mega <url de MegaUp>', async handler(ctx) {
+      const input = ctx.argText.trim()
+      if (!input) { await ctx.reply(ctx.t('mega.usage', { command: ctx.prefix + 'mega' })); return }
+      const kind = classifyMegaLink(input)
+      if (kind === 'mega') { await ctx.reply(ctx.t('mega.error.unsupported')); return }
+      if (kind !== 'megaup') { await ctx.reply(ctx.t('mega.error.invalid')); return }
+      await ctx.reply(ctx.t('mega.started'))
+      try {
+        const result = await downloadMegaUp(input)
+        try {
+          const size = result.size >= 1024 ** 3
+            ? (result.size / 1024 ** 3).toFixed(2) + ' GB'
+            : (result.size / 1024 / 1024).toFixed(1) + ' MB'
+          await ctx.socket.sendMessage(ctx.chatId, {
+            document: { url: result.filePath },
+            mimetype: result.contentType,
+            fileName: result.fileName,
+            caption: ctx.t('mega.caption', { fileName: result.fileName, size }),
+          }, { quoted: ctx.message })
+          recordSubbotDownload(ctx.instanceId, result.size)
+        } finally { await result.cleanup() }
+      } catch (error) {
+        if (error instanceof MegaUpError) {
+          const keys: Record<string, string> = {
+            invalid: 'mega.error.invalid',
+            'unsupported-mega': 'mega.error.unsupported',
+            'not-found': 'mega.error.notFound',
+            'no-link': 'mega.error.noLink',
+            blocked: 'mega.error.blocked',
+            'too-large': 'mega.error.tooLarge',
+            http: 'mega.error.http',
+          }
+          const key = keys[error.code] ?? 'mega.error.http'
+          await ctx.reply(ctx.t(key, { limit: config.maxDownloadMb, status: error.status ?? '' }))
+          return
+        }
+        throw error
+      }
+    } },
   { name: 'streaming', aliases: ['stream', 'veranime'], category: 'tools', description: 'Muestra servicios de streaming y accesos.', handler: (ctx) => sourceCommand(ctx, streamingSources, '▶️ STREAMING') },
   { name: 'crunchyroll', aliases: ['crunchy'], category: 'tools', description: 'Abre Crunchyroll.', handler: (ctx) => sourceCommand(ctx, streamingSources.filter((x) => x.id === 'crunchyroll'), '🧡 CRUNCHYROLL') },
   { name: 'animex', aliases: ['animexhd'], category: 'tools', description: 'Busca el servicio Animex.', handler: (ctx) => sourceCommand(ctx, streamingSources.filter((x) => x.id === 'animex'), '🎌 ANIMEX') },
