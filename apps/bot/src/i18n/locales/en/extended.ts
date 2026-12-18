@@ -127,4 +127,14 @@ export const messages: TranslationCatalog = {
   'update.notice.noDetail': 'No further detail.',
 
   'instagram.albumCaption': '📥 *INSTAGRAM*\n━━━━━━━━━━━━━━\n🖼️ Images: *{count}*\n📦 Size: *{size}*\n👻 Ghost Nexora Bot',
+  'mega.usage': '☁️ *MEGAUP*\n━━━━━━━━━━━━━━\nUsage: *{command} <MegaUp link>*\nExample: *{command} https://megaup…/file.rar*',
+  'mega.started': '☁️ *DOWNLOAD STARTED*\n━━━━━━━━━━━━━━\nPreparing *MegaUp · file*...\n⏳ Please wait while I fetch and validate the file.',
+  'mega.caption': '☁️ *MegaUp*\n📦 {fileName}\n📏 {size}',
+  'mega.error.invalid': '❌ That link is not from MegaUp. Paste a MegaUp link and try again.',
+  'mega.error.unsupported': '❌ That link is from *MEGA*, not *MegaUp*: they are different services and this command downloads from MegaUp.',
+  'mega.error.notFound': '❌ MegaUp could not find that file (404). Check that the link is still alive.',
+  'mega.error.noLink': '❌ I could not find the public download link on that MegaUp page.',
+  'mega.error.blocked': '❌ MegaUp blocked the automated download (Cloudflare) from the server. Try again later or download the file from your browser.',
+  'mega.error.tooLarge': '❌ The file exceeds the {limit} MB download limit.',
+  'mega.error.http': '❌ MegaUp replied with an error (HTTP {status}). Try again later.',
 }

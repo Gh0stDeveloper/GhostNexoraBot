@@ -127,4 +127,14 @@ export const messages: TranslationCatalog = {
   'update.notice.noDetail': 'Sin detalle adicional.',
 
   'instagram.albumCaption': '📥 *INSTAGRAM*\n━━━━━━━━━━━━━━\n🖼️ Imágenes: *{count}*\n📦 Peso: *{size}*\n👻 Ghost Nexora Bot',
+  'mega.usage': '☁️ *MEGAUP*\n━━━━━━━━━━━━━━\nUso: *{command} <enlace de MegaUp>*\nEjemplo: *{command} https://megaup…/archivo.rar*',
+  'mega.started': '☁️ *DESCARGA INICIADA*\n━━━━━━━━━━━━━━\nPreparando *MegaUp · archivo*...\n⏳ Espera mientras obtengo y valido el archivo.',
+  'mega.caption': '☁️ *MegaUp*\n📦 {fileName}\n📏 {size}',
+  'mega.error.invalid': '❌ Ese enlace no es de MegaUp. Pega un enlace de MegaUp e inténtalo de nuevo.',
+  'mega.error.unsupported': '❌ Ese enlace es de *MEGA*, no de *MegaUp*: son servicios distintos y este comando descarga de MegaUp.',
+  'mega.error.notFound': '❌ MegaUp no encontró ese archivo (404). Revisa que el enlace siga vivo.',
+  'mega.error.noLink': '❌ No encontré el enlace público de descarga en esa página de MegaUp.',
+  'mega.error.blocked': '❌ MegaUp bloqueó la descarga automática (Cloudflare) desde el servidor. Inténtalo más tarde o descarga el archivo desde tu navegador.',
+  'mega.error.tooLarge': '❌ El archivo supera el límite de descarga de {limit} MB.',
+  'mega.error.http': '❌ MegaUp respondió con un error (HTTP {status}). Inténtalo de nuevo más tarde.',
 }
